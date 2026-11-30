@@ -6,29 +6,8 @@ Notebooks are plain Markdown files (`.scrollmd`) with fenced March code blocks. 
 
 ## Requirements
 
-A March toolchain new enough to contain these fixes — without them scroll
-builds but misbehaves, in ways that do not always look like a toolchain
-problem:
-
-- **Registry deps for archive tasks** ([march#133]) — required as of scroll
-  0.1.4, which declares `bastion` as a registry dependency. Older forge gave an
-  archive task no search path for a registry dep, so `forge check`/`build`/
-  `test` passed and then `forge scroll.serve` failed with `Unknown module
-  Router` / `Middleware` / `Static`. The same fix also makes `forge deps` fetch
-  a registry package's own dependencies (`bastion` → `depot`), without which
-  the build fails with `Module Pool not found`.
-- **`forge test` transitive dependency resolution** ([march#127]) — scroll
-  reaches `bastion`'s own dependency (`depot`) through `bastion`. Older forge
-  resolved that for `check`/`build` but not `test`, so tests failed with
-  `Unknown module Pool`.
-- **The `(`-led-statement parser fix** ([march#129]) — a line holding only
-  `()` used to be glued onto the previous line as a call.
-
-`forge toolchain list` shows what you have installed.
-
-[march#127]: https://github.com/march-language/march/pull/127
-[march#129]: https://github.com/march-language/march/pull/129
-[march#133]: https://github.com/march-language/march/pull/133
+March 0.8.0 or newer. Scroll has no package dependencies: it serves the
+notebook with the standard library's `HttpServer` and `WebSocket`.
 
 ## Installation
 
@@ -50,30 +29,111 @@ forge install ./scroll
 
 ### Building from a checkout
 
-Dependencies are fetched explicitly — `forge check` does **not** fetch them, so
-a fresh clone must resolve first or every `bastion` module reads as unknown:
-
 ```bash
 git clone https://github.com/march-language/scroll
 cd scroll
-forge deps      # clones bastion (and its own dep, depot) into ~/.march/cas
-forge test
+forge check
 ```
 
 ## Usage
 
-### Start a notebook server
+### Open a notebook
 
 ```bash
-# Open an existing notebook
-forge scroll.serve mynotebook.scrollmd
-
-# Create a new notebook (opens a blank one in the browser)
-forge scroll.serve
-
-# Specify a port (default: 4040)
-forge scroll.serve mynotebook.scrollmd --port 8080
+forge notebook serve path/to/analysis.scrollmd
 ```
+
+`forge notebook serve` finds the project the notebook belongs to (the nearest
+`forge.toml` at or above it) and runs the notebook's cells:
+
+- with that project's `lib/` and its dependencies (path, git and registry,
+  resolved as `forge build` resolves them) available to `import`;
+- with the March toolchain the project pins in `.march-version`, if any;
+- from the project's root directory, so relative paths in cells resolve
+  against the project wherever you start the server.
+
+A notebook outside any project gets a `forge.toml` of its own beside it.
+`--port N` picks the port (default 4040) and `--no-open` skips opening the
+browser.
+
+`forge scroll.serve FILE` also starts the server, but it does not resolve the
+notebook's project.
+
+### Running cells
+
+- **▶ Run All** runs every code cell in order, reusing the REPL's state.
+- **Restart & Run All** starts a fresh March runtime first, so the outputs
+  reflect the notebook as written rather than earlier runs.
+- **Run Stale** re-runs only the cells your edits affected: the edited cell
+  and the later cells that use a name it defines. A cell that loads data is
+  not re-run unless it changed.
+
+Cells run in the March interpreter. To use the REPL JIT instead, set
+`MARCH_REPL_INTERP=0` in **Env**.
+
+## Exploring data
+
+Three modules ship with Scroll. Import the ones a notebook uses:
+
+```march
+import ScrollTable
+import ScrollChart
+import ScrollInput
+```
+
+### Tables
+
+```march
+ScrollTable.csv("data/orders.csv")
+ScrollTable.json("report.json")                 -- an array of objects
+ScrollTable.json_at("report.json", ["models"])  -- an array inside an object
+ScrollTable.json_value(value, "label")          -- a JsonValue you already parsed
+ScrollTable.rows(["day", "orders"], [["1", "96"], ["2", "102"]])
+ScrollTable.data_frame(df)
+```
+
+The table shows each column's inferred type (`int`, `float`, `bool`, `date`
+or `text`) and how many values are missing (empty, `NA`, `null`, `NaN`, ...).
+Click a column to sort it and type in the filter box to narrow the rows.
+Large tables page 100 rows at a time and send at most 5,000 rows to the
+browser; the type and missing-value summary covers every row.
+**Open Data…** in the toolbar adds a table cell for a file.
+
+### Charts
+
+```march
+ScrollChart.new()
+  |> ScrollChart.title("Forecast error by lead")
+  |> ScrollChart.x_label("Lead (hours)")
+  |> ScrollChart.y_label("MAE (MW)")
+  |> ScrollChart.line("Weekly naive", hours, naive_mae)
+  |> ScrollChart.line("Chronos-2 Small", hours, chronos_mae)
+  |> ScrollChart.band("P10–P90", hours, p10, p90)
+  |> ScrollChart.show()
+```
+
+Charts fill the notebook's width, give each series a legend entry and a hover
+tooltip, and skip NaN values. Marks: `line`, `points`, `band`, `bars`, and
+`line_dates`/`points_dates`/`band_dates` for ISO dates on the x axis.
+`ScrollChart.to_spec` returns the Vega-Lite spec itself.
+
+### Controls
+
+```march
+let model = ScrollInput.select("Model", ["Weekly naive", "Chronos-2 Small"], "Chronos-2 Small")
+let horizon = ScrollInput.slider("Horizon (days)", 1, 28, 14)
+```
+
+Each call shows a control and returns its current value. Changing the control
+re-runs that cell and the cells that depend on it, and nothing else. Values
+are kept per notebook, so they survive a reload and Restart & Run All. Also:
+`number`, `text`, `checkbox`. A control's label is its key, so labels must be
+unique within a notebook.
+
+### Export
+
+**··· → Export HTML** writes a standalone page with each cell's source and
+output. Charts are embedded as static SVG and tables as their current view.
 
 ## Notebook format
 
@@ -115,18 +175,18 @@ Server cells run as background processes with Start/Stop controls in the UI.
 ```bash
 cd /path/to/scroll
 
-# Unit tests (149 tests)
-MARCH_LIB_PATH=lib march test test/test_scroll.march
+# Unit tests
+MARCH_LIB_PATH=lib:lib/scroll march test test/test_scroll.march
+MARCH_LIB_PATH=lib:lib/scroll march test test/test_scroll_data.march
+
+# Browser-side unit tests (dependency analysis)
+node --test test/js/
 
 # End-to-end tests over the notebook WebSocket protocol
 python3 test/test_scroll.py
 ```
 
-> **Note:** `forge test` currently fails to link the compiled test binary due to
-> three upstream march toolchain bugs (nested-namespace name mangling in the
-> linker, a module init-order bug in the interpreter, and a hang in compiled
-> test binaries on arm64 macOS). Use `march test` in interpreter mode instead —
-> it runs the same 117 unit tests without those issues.
+> **Note:** run the unit tests with `march test` (the interpreter), as above.
 
 ## Development
 

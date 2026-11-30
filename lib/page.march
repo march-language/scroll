@@ -47,6 +47,9 @@ mod Page do
       "<link href=\"https://fonts.googleapis.com/css2?family=Lora:ital,wght@0,500;0,600;1,400&family=JetBrains+Mono:wght@400;500&display=swap\" rel=\"stylesheet\">\n" ++
       "<link rel=\"stylesheet\" href=\"/assets/css/scroll.css?v=" ++ String.from_int(Host.pid()) ++ "\">\n" ++
       "<script src=\"/assets/js/purify.min.js\"></script>\n" ++
+      "<script src=\"/assets/js/scroll-deps.js\"></script>\n" ++
+      "<script src=\"/assets/js/scroll-table.js\"></script>\n" ++
+      "<script src=\"/assets/js/scroll-chart.js\"></script>\n" ++
       "<script type=\"importmap\">{\"imports\":{\"@codemirror/state\":\"https://esm.sh/@codemirror/state@6\",\"@codemirror/view\":\"https://esm.sh/@codemirror/view@6\",\"@codemirror/language\":\"https://esm.sh/@codemirror/language@6\",\"@codemirror/commands\":\"https://esm.sh/@codemirror/commands@6\",\"@lezer/highlight\":\"https://esm.sh/@lezer/highlight@1\"}}</script>\n" ++
       "<script type=\"module\" src=\"/assets/js/editor.js\"></script>\n" ++
       "</head>\n"
@@ -60,8 +63,11 @@ mod Page do
       "<button class=\"btn btn-secondary\" id=\"btn-add-code\" title=\"Add Code cell\" aria-label=\"Add Code cell\"><span class=\"btn-ic\">+ code</span><span class=\"btn-lb\">+ Code</span></button>\n" ++
       "<button class=\"btn btn-secondary\" id=\"btn-add-section\" title=\"Add Section divider\" aria-label=\"Add Section divider\"><span class=\"btn-ic\">+ §</span><span class=\"btn-lb\">+ Section</span></button>\n" ++
       "<button class=\"btn btn-primary\" id=\"btn-run-all\" title=\"Run all cells\" aria-label=\"Run all cells\"><span class=\"btn-ic\">▶▶</span><span class=\"btn-lb\">▶ Run All</span></button>\n" ++
+      "<button class=\"btn btn-secondary\" id=\"btn-run-stale\" title=\"Re-run the cells affected by your edits and control changes, and nothing else\" aria-label=\"Run stale cells\" disabled><span class=\"btn-ic\">↻</span><span class=\"btn-lb\">Run Stale</span></button>\n" ++
+      "<button class=\"btn btn-secondary\" id=\"btn-restart-run-all\" title=\"Restart the March runtime, then run every cell from a clean state\" aria-label=\"Restart and run all cells\"><span class=\"btn-ic\">↻▶</span><span class=\"btn-lb\">Restart &amp; Run All</span></button>\n" ++
       "<button class=\"btn btn-ghost\" id=\"btn-clear-all\" title=\"Clear all outputs\" aria-label=\"Clear all outputs\"><span class=\"btn-ic\">⌫</span><span class=\"btn-lb\">Clear All</span></button>\n" ++
       "<button class=\"btn btn-secondary\" id=\"btn-save\" title=\"Save notebook\" aria-label=\"Save notebook\"><span class=\"btn-ic\">⇣</span><span class=\"btn-lb\">Save</span></button>\n" ++
+      "<button class=\"btn btn-ghost\" id=\"btn-open-data\" title=\"Explore a CSV or JSON file as a table\" aria-label=\"Open data file\"><span class=\"btn-ic\">▦</span><span class=\"btn-lb\">Open Data…</span></button>\n" ++
       "<button class=\"btn btn-ghost\" id=\"btn-inspector\" title=\"Toggle variable inspector\" aria-label=\"Toggle variable inspector\"><span class=\"btn-ic\">𝑥</span><span class=\"btn-lb\">Inspector</span></button>\n" ++
       "<button class=\"btn btn-ghost\" id=\"btn-env\" title=\"Environment variables\" aria-label=\"Environment variables\"><span class=\"btn-ic\">$</span><span class=\"btn-lb\">Env</span></button>\n" ++
       "<div id=\"overflow-wrap\">\n" ++

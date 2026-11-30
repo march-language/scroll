@@ -327,11 +327,28 @@ end
 
 -- Write each source string to the REPL stdin via a recursive loop so the
 -- compiler cannot eliminate the side-effectful Process.write calls.
+-- The REPL reads a statement per line and ends one at a newline when the
+-- line so far is complete, so a pipeline written in the usual style, with
+-- each continuation line starting `|>`, would end after its first line.
+-- Join such lines onto the line before them.
+fn join_pipe_continuations(src : String) : String do
+  let lines = String.split(src, "\n")
+  let joined = List.fold_left(lines, Nil, fn (acc, line) ->
+    if String.starts_with(String.trim(line), "|>") do
+      match acc do
+        Cons(prev, rest) -> Cons(prev ++ " " ++ String.trim(line), rest)
+        Nil -> Cons(line, Nil)
+      end
+    else Cons(line, acc)
+    end)
+  String.join(List.reverse(joined), "\n")
+end
+
 pfn send_all(proc, srcs) do
   match srcs do
     Nil -> ()
     Cons(src, rest) ->
-      let _ = Process.write(proc, src ++ "\n")
+      let _ = Process.write(proc, join_pipe_continuations(src) ++ "\n")
       let _ = Process.write(proc, ":scroll_done\n")
       send_all(proc, rest)
   end
@@ -409,6 +426,39 @@ fn write_cells(session_id, proc, cells, run_through_idx) do
   let _ = Host.ns_set(rt_ns(), rt_out_key(session_id), rt_out_path(session_id))
   Ok(skip_count)
 
+  end
+end
+
+-- Re-run one code cell in place: send only its source to the REPL, which
+-- keeps every other binding. Used for dependency-aware reruns, where the
+-- client re-runs a changed cell and the cells that use what it defines, but
+-- not (say) an earlier cell that loads data. The committed state records the
+-- new source for that cell only, so a later ordinary run still notices any
+-- other edited cell and resets. A cell the REPL has not run yet (beyond the
+-- committed prefix) takes the ordinary path, which also runs the cells
+-- before it.
+fn run_only(session_id, proc, cells, idx) do
+  let (srcs, target_n) = collect_code_sources(cells, idx)
+  let committed = match Host.ns_get(rt_ns(), rt_cell_state_key(session_id)) do
+    None    -> Nil
+    Some(s) -> decode_cell_state(s)
+  end
+  if target_n < 0 || List.length(committed) <= target_n do
+    write_cells(session_id, proc, cells, idx)
+  else
+    match List.nth_opt(srcs, target_n) do
+      None -> write_cells(session_id, proc, cells, idx)
+      Some(src) ->
+        let _ = send_all(proc, [src])
+        let updated = List.map(List.range(0, List.length(committed)), fn i ->
+          if i == target_n do src
+          else match List.nth_opt(committed, i) do Some(c) -> c | None -> "" end
+          end)
+        let _ = Host.ns_set(rt_ns(), rt_cell_state_key(session_id), encode_cell_state(updated))
+        let _ = Host.ns_set(rt_ns(), rt_skip_key(session_id), "0")
+        let _ = Host.ns_set(rt_ns(), rt_out_key(session_id), rt_out_path(session_id))
+        Ok(0)
+    end
   end
 end
 

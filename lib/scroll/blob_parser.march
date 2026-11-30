@@ -59,6 +59,9 @@ end
 
 doc "Like parse/1 but with a custom base64 size cap. Intended for testing."
 fn parse_with_limit(raw : String, limit : Int) : (String, List((String, String))) do
+  -- Cell output is trimmed, so a blob printed last can lack the newline after
+  -- its end marker; restore it so that blob is still recognised.
+  let raw = if String.ends_with(raw, "__SCROLL_BLOB_END__") do raw ++ "\n" else raw end
   let (text, blobs_rev) = go(raw, "", Nil, limit)
   (text, List.reverse(blobs_rev))
 end

@@ -46,6 +46,31 @@ mod WsSession do
   -- duplication is no longer required — BlobParser.parse works fine now.  Left
   -- in place deliberately: collapsing it is a behaviour-affecting refactor of
   -- the hot output path, not a release-time change.
+  -- Where the notebook's control values live (ScrollInput reads them through
+  -- SCROLL_INPUTS). Keyed by notebook, not connection, so values survive a
+  -- reload, a second tab and Restart & Run All.
+  pfn inputs_path(nb_path) do
+    "/tmp/__scroll_inputs_" ++ String.replace_all(String.replace_all(nb_path, "/", "_"), ":", "_") ++ ".json"
+  end
+
+  pfn with_inputs_env(nb_path, env_str) do
+    "SCROLL_INPUTS=" ++ inputs_path(nb_path) ++ "\n" ++ env_str
+  end
+
+  -- Store `value` under `label` in the notebook's inputs file.
+  pfn store_input(nb_path, label, value) do
+    let path = inputs_path(nb_path)
+    let fields = match Host.read(path) do
+      Ok(text) -> match Json.parse(text) do
+        Ok(Json.Object(fs)) -> fs
+        _ -> Nil
+      end
+      Err(_) -> Nil
+    end
+    let kept = List.filter(fields, fn f -> match f do (k, _) -> k != label end)
+    Host.write(path, Json.to_string(Json.Object(List.append(kept, [(label, value)]))))
+  end
+
   pfn blob_sentinel_start() do "__SCROLL_BLOB__:" end
   pfn blob_sentinel_end()   do "__SCROLL_BLOB_END__\n" end
 
@@ -97,7 +122,10 @@ mod WsSession do
   end
 
   -- Parse raw stdout for __SCROLL_BLOB__ blocks.  Returns (clean_text, blobs).
+  -- The cell's output reaches here trimmed, so a blob printed last has lost
+  -- the newline after its end marker; restore it so that blob is recognised.
   pfn parse_blobs(raw) do
+    let raw = if String.ends_with(raw, "__SCROLL_BLOB_END__") do raw ++ "\n" else raw end
     do_parse_blobs(raw, "", Nil)
   end
 
@@ -167,7 +195,7 @@ mod WsSession do
           WebSocket.send_frame(socket, TextFrame(notebook_msg(content, cells)))
           -- Pre-spawn the REPL so the first cell run doesn't pay startup cost.
           -- Called directly from session.march to avoid cross-module crash bug.
-          let _ = Runtime.start_runtime(rt_session_id(nb_path, conn_id), march_bin, "")
+          let _ = Runtime.start_runtime(rt_session_id(nb_path, conn_id), march_bin, with_inputs_env(nb_path, ""))
           ()
         end
         end
@@ -254,12 +282,15 @@ mod WsSession do
               ))
             else
               let sid = rt_session_id(nb_path, conn_id)
-              match Runtime.start_runtime(sid, march_bin, env_str) do
+              let only_this = match Json.get(jv, "only") do Some(Json.Bool(b)) -> b | _ -> false end
+              match Runtime.start_runtime(sid, march_bin, with_inputs_env(nb_path, env_str)) do
               Err(emsg) -> do
                 WebSocket.send_frame(socket, TextFrame(output_msg(idx, "", [], Some(emsg), [])))
               end
               Ok(proc) -> do
-                match Runtime.write_cells(sid, proc, cells, idx) do
+                let written = if only_this do Runtime.run_only(sid, proc, cells, idx)
+                              else Runtime.write_cells(sid, proc, cells, idx) end
+                match written do
                 Err(emsg) -> do
                   WebSocket.send_frame(socket, TextFrame(output_msg(idx, "", [], Some(emsg), [])))
                 end
@@ -325,6 +356,34 @@ mod WsSession do
           let _ = Runtime.stop_runtime(rt_session_id(nb_path, conn_id))
           WebSocket.send_frame(socket, TextFrame(output_msg(idx, "", [], Some("interrupted"), [])))
         end
+        end
+        nb_path
+      end
+      Some("restart") -> do
+        -- Kill the REPL and start a fresh one, so the next run begins from an
+        -- empty environment (Restart & Run All).
+        DebugLog.append("ws", "restart")
+        let env_str = match json_get_str(jv, "env") do Some(s) -> s | None -> "" end
+        let sid = rt_session_id(nb_path, conn_id)
+        let _ = Runtime.stop_runtime(sid)
+        match Runtime.start_runtime(sid, march_bin, with_inputs_env(nb_path, env_str)) do
+        Err(emsg) -> WebSocket.send_frame(socket, err_frame(emsg))
+        Ok(_) -> WebSocket.send_frame(socket, TextFrame("{\"type\":\"restarted\"}"))
+        end
+        nb_path
+      end
+      Some("set_input") -> do
+        -- A control changed: store its value for ScrollInput to read when the
+        -- client re-runs the cells that depend on it.
+        match (json_get_str(jv, "label"), Json.get(jv, "value")) do
+        (Some(label), Some(value)) -> do
+          match store_input(nb_path, label, value) do
+          Ok(_) -> WebSocket.send_frame(socket, TextFrame(
+            "{\"type\":\"input_set\",\"label\":" ++ json_str(label) ++ "}"))
+          Err(e) -> WebSocket.send_frame(socket, err_frame("could not store input: " ++ to_string(e)))
+          end
+        end
+        _ -> WebSocket.send_frame(socket, err_frame("set_input needs label and value"))
         end
         nb_path
       end

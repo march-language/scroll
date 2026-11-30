@@ -110,7 +110,7 @@ if (document.fonts && document.fonts.ready) {
 
 function handleMsg(msg) {
   if (msg.type === "notebook") {
-    cells = msg.cells.map(c => ({...c, output:"", blobs:[], error:null, running:false, _elapsed_ms:null, live_output:""}));
+    cells = msg.cells.map(c => ({...c, output:"", blobs:[], error:null, running:false, _elapsed_ms:null, live_output:"", _ran:false}));
     window._nbCells = cells;
     render();
     setStatus("ok", "loaded");
@@ -141,10 +141,23 @@ function handleMsg(msg) {
       cells[idx].blobs   = msg.blobs  || [];
       cells[idx].error   = msg.error || null;
       cells[idx]._elapsed_ms = cells[idx]._start_ms ? Date.now() - cells[idx]._start_ms : null;
-      if (!msg.error) cells[idx]._dirty = false;
+      if (!msg.error) { cells[idx]._dirty = false; cells[idx]._ran = true; }
       updateCell(idx);
     }
     if (msg.vars) updateInspector(msg.vars, idx);
+    if (rerunQueue.length > 0 && rerunQueue[0] === idx) {
+      rerunQueue.shift();
+      if (msg.error) {
+        rerunQueue = [];
+        setStatus("err", "error in cell " + (idx + 1));
+      } else if (rerunQueue.length > 0) {
+        runCellOnly(rerunQueue[0]);
+      } else {
+        updateStaleButton();
+        setStatus("ok", "done");
+      }
+      return;
+    }
     if (pendingRun !== null) {
       runAllDone++;
       // 5.6: on error during run-all, scroll error cell into view and set status
@@ -171,6 +184,13 @@ function handleMsg(msg) {
     } else {
       setStatus("ok", "done");
     }
+  } else if (msg.type === "input_set") {
+    const idx = pendingInputCells[msg.label];
+    delete pendingInputCells[msg.label];
+    if (idx !== undefined && cells[idx]) { markStale(idx); runStale(); }
+  } else if (msg.type === "restarted") {
+    if (pendingRestartRun) { pendingRestartRun = false; runAll(); }
+    else setStatus("ok", "restarted");
   } else if (msg.type === "saved") {
     setUnsaved(false); // 5.2
     setStatus("ok", "saved");
@@ -332,13 +352,145 @@ function runAll() {
   // intervals from firing poll_run for wrong indices after render().
   Object.keys(runPolls).forEach(idx => stopRunPoll(Number(idx)));
   cells.forEach(c => { c.output=""; c.blobs=[]; c.error=null; c.running=false; c._dirty=false; c.live_output=""; });
+  rerunQueue = [];
   render();
+  updateStaleButton();
   runAllTotal = cells.filter(c => c.kind === "code").length;
   runAllDone  = 0;
   pendingRun = first;
   runCell(first);
   setStatus("running", "running cell 1 / " + runAllTotal);
 }
+
+// Restart & Run All: stop whatever is running, kill the REPL, and run every
+// cell in a fresh one, so the outputs reflect the notebook as written rather
+// than state left over from earlier runs.
+let pendingRestartRun = false;
+function restartRunAll() {
+  if (pendingRun !== null) stopRun(pendingRun);
+  pendingRun = null; runAllTotal = 0; runAllDone = 0;
+  Object.keys(runPolls).forEach(idx => stopRunPoll(Number(idx)));
+  cells.forEach(c => { c.output=""; c.blobs=[]; c.error=null; c.running=false; c.live_output=""; c._ran=false; });
+  rerunQueue = [];
+  render();
+  pendingRestartRun = true;
+  setStatus("running", "restarting March…");
+  const env = getEnvString();
+  send({type:"restart", env: env || undefined});
+}
+
+// ── Stale cells and dependency-aware reruns ─────────────────────────────────
+// Editing a cell, or changing a control in its output, makes that cell and
+// the later cells that use what it defines stale (ScrollDeps.affected). "Run
+// stale" re-runs only those, in order, in the live REPL: a cell that loads data
+// or runs a backtest is not repeated unless it is itself affected.
+
+let rerunQueue = [];            // code cell indices still to re-run, in order
+const pendingInputCells = {};   // control label -> index of the cell showing it
+
+function markStale(idx) {
+  const hit = window.ScrollDeps ? ScrollDeps.affected(cells, idx) : [idx];
+  hit.forEach(i => {
+    if (!cells[i] || cells[i].kind !== "code") return;
+    const was = cells[i]._dirty;
+    cells[i]._dirty = true;
+    const div = document.querySelector(`[data-idx="${i}"] .cell-code`);
+    if (div) div.setAttribute("data-dirty", "1");
+    if (i !== idx && !was) updateCell(i);
+  });
+  updateStaleButton();
+}
+
+function staleCells() {
+  const out = [];
+  cells.forEach((c, i) => { if (c.kind === "code" && c._dirty) out.push(i); });
+  return out;
+}
+
+function updateStaleButton() {
+  const btn = document.getElementById("btn-run-stale");
+  if (!btn) return;
+  const n = staleCells().length;
+  btn.disabled = n === 0;
+  const lb = btn.querySelector(".btn-lb");
+  if (lb) lb.textContent = n > 0 ? `Run Stale (${n})` : "Run Stale";
+}
+
+// Run `idx` alone in the live REPL (the server falls back to an ordinary run,
+// replaying earlier cells, when the REPL has not reached this cell yet).
+function runCellOnly(idx) {
+  send({type:"save", content: nbSource()});
+  const env = getEnvString();
+  send({type:"run", index: idx, env: env || undefined, only: true});
+}
+
+function runStale() {
+  if (pendingRun !== null || rerunQueue.length > 0) return;
+  const todo = staleCells();
+  if (todo.length === 0) return;
+  rerunQueue = todo;
+  setStatus("running", "re-running " + todo.length + " stale cell" + (todo.length === 1 ? "" : "s"));
+  runCellOnly(rerunQueue[0]);
+}
+
+// ── Controls (ScrollInput, application/vnd.scroll.input+json) ────────────────
+
+function renderInputBlob(blob) {
+  let spec;
+  try { spec = JSON.parse(blob.data); } catch (e) { return `<div class="cell-err">Could not read control</div>`; }
+  blob._spec = spec;
+  const label = esc(spec.label || "");
+  const id = "si-" + Math.random().toString(36).slice(2);
+  let control = "";
+  if (spec.kind === "select") {
+    control = `<select id="${id}" data-si>${(spec.options || []).map(o =>
+      `<option value="${esc(o)}"${o === spec.value ? " selected" : ""}>${esc(o)}</option>`).join("")}</select>`;
+  } else if (spec.kind === "slider") {
+    control = `<input id="${id}" type="range" data-si min="${spec.min}" max="${spec.max}" step="${spec.step || 1}" value="${spec.value}">` +
+      `<output class="si-value">${esc(spec.value)}</output>`;
+  } else if (spec.kind === "number") {
+    control = `<input id="${id}" type="number" data-si step="any" value="${esc(spec.value)}">`;
+  } else if (spec.kind === "checkbox") {
+    control = `<input id="${id}" type="checkbox" data-si${spec.value ? " checked" : ""}>`;
+  } else {
+    control = `<input id="${id}" type="text" data-si value="${esc(spec.value)}">`;
+  }
+  return `<div class="blob-wrap blob-input"><div class="scroll-input" data-si-label="${label}" data-si-kind="${esc(spec.kind)}">` +
+    `<label for="${id}">${label}</label>${control}</div></div>`;
+}
+
+function inputValue(el, kind) {
+  if (kind === "checkbox") return el.checked;
+  if (kind === "slider" || kind === "number") { const n = Number(el.value); return isNaN(n) ? 0 : n; }
+  return el.value;
+}
+
+document.addEventListener("input", e => {
+  if (!e.target.matches || !e.target.matches(".scroll-input input[type=range]")) return;
+  const out = e.target.parentElement.querySelector(".si-value");
+  if (out) out.textContent = e.target.value;
+});
+
+document.addEventListener("change", e => {
+  if (!e.target.matches || !e.target.matches("[data-si]")) return;
+  const box = e.target.closest(".scroll-input");
+  const wrap = e.target.closest("[data-idx]");
+  if (!box || !wrap) return;
+  const idx = Number(wrap.dataset.idx);
+  const label = box.dataset.siLabel;
+  const value = inputValue(e.target, box.dataset.siKind);
+  // Keep the new value if the cell re-renders before its re-run finishes.
+  (cells[idx].blobs || []).forEach(b => {
+    if (b._spec && b._spec.label === label) { b._spec.value = value; b.data = JSON.stringify(b._spec); }
+  });
+  pendingInputCells[label] = idx;
+  send({type: "set_input", label, value});
+});
+
+// Typing in a control must not trigger notebook shortcuts.
+document.addEventListener("keydown", e => {
+  if (e.target.matches && e.target.matches("[data-si]")) e.stopPropagation();
+}, true);
 
 function clearCell(idx) {
   if (!cells[idx]) return;
@@ -404,6 +556,14 @@ function isPotentiallyLongRunning(src) {
 
 function renderBlob(blob) {
   const mime = blob.mime || '';
+  // Scroll's own output types carry one line of JSON rather than base64.
+  if (mime === 'application/vnd.scroll.table+json' && window.renderScrollTable) {
+    return `<div class="blob-wrap blob-table">${window.renderScrollTable(blob)}</div>`;
+  }
+  if (mime === 'application/vnd.scroll.input+json') return renderInputBlob(blob);
+  if (mime === 'application/vnd.scroll.chart+json' && window.renderScrollChart) {
+    return `<div class="blob-wrap blob-chart">${window.renderScrollChart(blob)}</div>`;
+  }
   const src = `data:${esc(mime)};base64,${blob.data}`;
   if (mime.startsWith('image/')) {
     return `<div class="blob-wrap blob-image"><img src="${src}" alt="" style="max-width:100%;border-radius:4px;display:block"></div>`;
@@ -594,6 +754,20 @@ function closeLogPanel() {
   releaseFocus(panel);
   panel.style.display = "none";
   if (logPollId) { clearInterval(logPollId); logPollId = null; }
+}
+
+// Open Data…: add a cell that shows a CSV or JSON file as a table, and run it.
+// The path is relative to the directory the notebook runs in (its project).
+function openData() {
+  const path = (window.prompt("CSV or JSON file to explore (relative to the notebook's project):", "") || "").trim();
+  if (!path) return;
+  const lit = JSON.stringify(path);   // a JSON string literal is a valid March string literal here
+  const call = /\.json$/i.test(path) ? `ScrollTable.json(${lit})` : `ScrollTable.csv(${lit})`;
+  const at = (cmdActive && cmdSelected >= 0) ? cmdSelected : cells.length - 1;
+  cells.splice(at + 1, 0, {kind: "code", source: "import ScrollTable\n" + call, output: "", blobs: [], error: null, running: false});
+  setUnsaved(true);
+  render();
+  runCell(at + 1);
 }
 
 function addCell(kind, afterIdx) {
@@ -980,7 +1154,7 @@ function renderOutput(text) {
         if (!el) return;
         try {
           const spec = JSON.parse(t);
-          vegaEmbed(el, spec, {theme: 'dark', actions: {export: true, source: false, compiled: false, editor: false}})
+          vegaEmbed(el, spec, {theme: 'dark', renderer: 'svg', actions: {export: true, source: false, compiled: false, editor: false}})
             .catch(e => { el.textContent = 'Vega error: ' + e.message; });
         } catch(e) { el.textContent = 'JSON parse error: ' + e.message; }
       }, vegaContainer);
@@ -1107,11 +1281,9 @@ function attachEditorEvents(wrap, idx) {
   window.createCMEditor(host, idx, source, (newVal) => {
     cells[idx].source = newVal;
     setUnsaved(true); // 5.2
-    // Mark this cell and all later code cells as dirty (output may be stale)
+    // Mark this cell and the later cells that use what it defines as stale.
     if (cells[idx].kind === "code") {
-      for (let i = idx; i < cells.length; i++) {
-        if (cells[i].kind === "code") cells[i]._dirty = true;
-      }
+      markStale(idx);
       const cellDiv = wrap.querySelector(".cell-code");
       if (cellDiv) cellDiv.setAttribute("data-dirty", "1");
     }
@@ -1183,11 +1355,30 @@ function showToast(message, type) {
 
 // ── Export to HTML ────────────────────────────────────────────────────────────
 
-function exportHtml() {
+// The rendered outputs of code cell `idx`, as static HTML for export: charts
+// become SVG (svgs: container id -> SVG text from scrollChartSvgs), and the
+// interactive controls (copy, filter, pager, chart menus) are dropped.
+function exportCellOutput(idx, svgs) {
+  const live = document.querySelector(`[data-idx="${idx}"] .cell-out-wrap`);
+  if (!live) return "";
+  const clone = live.cloneNode(true);
+  clone.querySelectorAll(".copy-btn, .st-filter, .st-pager, details, .hung-warning").forEach(n => n.remove());
+  clone.querySelectorAll(".vg-embed").forEach(n => {
+    if (n.id && svgs[n.id]) n.innerHTML = svgs[n.id];
+    else {
+      const svg = n.querySelector("svg");
+      n.innerHTML = svg ? svg.outerHTML : "";
+    }
+  });
+  return clone.outerHTML;
+}
+
+async function exportHtml() {
   const css = Array.from(document.styleSheets).map(ss => {
     try { return Array.from(ss.cssRules).map(r => r.cssText).join("\n"); }
     catch(e) { return ""; }
   }).join("\n");
+  const svgs = window.scrollChartSvgs ? await window.scrollChartSvgs() : {};
 
   let body = "";
   cells.forEach((cell, idx) => {
@@ -1197,22 +1388,10 @@ function exportHtml() {
     } else if (cell.kind === "markdown") {
       body += `<div class="cell-md-wrap"><div class="cell-md">${renderMd(cell.source||"")}</div></div>\n`;
     } else {
-      // 5.15: capture CM highlighted HTML if editor is available
-      let srcHtml = "";
-      const cmHost = document.querySelector(`.cm-host[data-cell="${idx}"]`);
-      if (cmHost) {
-        const cmContent = cmHost.querySelector(".cm-content");
-        if (cmContent) {
-          srcHtml = cmContent.innerHTML;
-        }
-      }
-      const src = esc(cell.source||"");
-      const srcBlock = srcHtml
-        ? `<div class="cm-content cell-src-highlighted" style="font-family:'JetBrains Mono','Fira Code','SF Mono',monospace;font-size:13px;padding:12px 18px;background:var(--code);border-radius:6px;overflow:auto;white-space:pre-wrap">${srcHtml}</div>`
-        : `<pre class="cell-src" style="background:var(--code);padding:12px;border-radius:6px;overflow:auto">${src}</pre>`;
-      const out = cell.output ? renderOutput(cell.output) : "";  // renderOutput already sanitizes
-      const err = cell.error ? `<div class="cell-error">${esc(cell.error)}</div>` : "";
-      body += `<div class="cell-code"><div class="cell-header"><span class="cell-label">code</span></div>${srcBlock}<div class="cell-out">${out}${err}</div></div>\n`;
+      // Plain source: CodeMirror renders only the visible lines, and its
+      // highlighting styles are not in document.styleSheets.
+      const srcBlock = `<pre class="cell-src" style="margin:0;background:var(--code);color:var(--code-text);padding:12px 18px;overflow:auto;font-family:'JetBrains Mono','Fira Code','SF Mono',monospace;font-size:13px;line-height:1.6">${esc(cell.source||"")}</pre>`;
+      body += `<div class="cell-code"><div class="cell-header"><span class="cell-label">code</span></div>${srcBlock}${exportCellOutput(idx, svgs)}</div>\n`;
     }
   });
 
@@ -1224,6 +1403,13 @@ function exportHtml() {
 <meta charset="UTF-8">
 <title>${name}</title>
 <style>${css}</style>
+<style>
+/* The app lays body out as a full-height flex column; a document flows. */
+html,body{height:auto!important;overflow:visible!important}
+body{display:block!important}
+.cell-code{overflow:visible!important}
+.st-scroll{max-height:none!important}
+</style>
 </head>
 <body style="padding:36px 48px;max-width:900px;margin:0 auto">
 ${body}
@@ -1320,6 +1506,10 @@ document.getElementById("search-input").addEventListener("keydown", (e) => {
 // ── Toolbar buttons ──────────────────────────────────────────────────────────
 
 document.getElementById("btn-run-all").onclick    = runAll;
+document.getElementById("btn-restart-run-all").onclick = restartRunAll;
+document.getElementById("btn-run-stale").onclick = runStale;
+document.getElementById("btn-open-data").onclick = openData;
+updateStaleButton();
 document.getElementById("btn-clear-all").onclick  = clearAll;
 document.getElementById("btn-save").onclick       = saveNotebook;
 document.getElementById("btn-add-code").onclick    = () => addCell("code",     cells.length-1);
