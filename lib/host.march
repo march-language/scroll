@@ -1,0 +1,70 @@
+-- host.march — Scroll's access to the operating system.
+--
+-- Since March 0.8.0 every checked operation (environment, files, processes,
+-- Vault) returns an outer `Result(_, CapError)` saying whether the launch
+-- authority permitted it. Scroll's `main` requests everything it uses in its
+-- `needs` clause, so a refusal means the server was launched with a narrowed
+-- grant it cannot work under: these wrappers stop with a clear message rather
+-- than threading `CapError` through the whole server. The inner results
+-- (`File.FileError`, `ProcessError`, ...) are returned unchanged.
+
+mod Host do
+  needs IO.Console
+  needs IO.FileRead
+  needs IO.FileWrite
+  needs IO.Mut
+  needs IO.Process
+
+  pfn must(r) do
+    match r do
+      Ok(v) -> v
+      Err(e) -> panic("scroll: permission refused: " ++ Authority.describe(e))
+    end
+  end
+
+  doc "Stop when a whole-program operation such as `HttpServer.listen` is refused."
+  fn must_unit(r : Result((), CapError)) : Unit do must(r) end
+
+  -- ── Environment ────────────────────────────────────────────────────────────
+
+  fn env(name : String) : Option(String) do must(System.env(name)) end
+  fn argv() : List(String) do must(System.argv()) end
+  fn cwd() : String do must(System.cwd()) end
+  fn pid() : Int do must(System.pid()) end
+
+  -- ── Files ──────────────────────────────────────────────────────────────────
+
+  fn read(path : String) : Result(String, File.FileError) do must(File.read(path)) end
+  fn write(path : String, data : String) : Result((), File.FileError) do must(File.write(path, data)) end
+  fn append(path : String, data : String) : Result((), File.FileError) do must(File.append(path, data)) end
+  fn delete(path : String) : Result((), File.FileError) do must(File.delete(path)) end
+  fn exists(path : String) : Bool do must(File.exists(path)) end
+
+  -- ── Processes ──────────────────────────────────────────────────────────────
+
+  fn run(cmd : String, args : List(String)) : Result(ProcessResult, String) do
+    must(Process.run(cmd, args))
+  end
+
+  fn spawn_async(cmd : String, args : List(String)) : Result(Process, String) do
+    match must(Process.spawn_async(cmd, args)) do
+      Ok(p) -> Ok(p)
+      Err(ProcessFailed(msg)) -> Err(msg)
+      Err(Closed) -> Err("process closed")
+    end
+  end
+
+  -- ── Shared state (string-valued Vault namespaces) ──────────────────────────
+
+  fn ns_get(ns : String, key : String) : Option(String) do must(Vault.ns_get(ns, key)) end
+  fn ns_set(ns : String, key : String, value : String) : Unit do must(Vault.ns_set(ns, key, value)) end
+  fn ns_drop(ns : String, key : String) : Unit do must(Vault.ns_drop(ns, key)) end
+
+  -- ── Live REPL processes, keyed by session ──────────────────────────────────
+
+  pfn procs_ns() do "__scroll_procs__" end
+
+  fn proc_get(key : String) : Option(Process) do must(Vault.ns_get(procs_ns(), key)) end
+  fn proc_set(key : String, p : Process) : Unit do must(Vault.ns_set(procs_ns(), key, p)) end
+  fn proc_drop(key : String) : Unit do must(Vault.ns_drop(procs_ns(), key)) end
+end

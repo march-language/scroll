@@ -160,7 +160,7 @@ mod WsSession do
       None -> do WebSocket.send_frame(socket, err_frame("missing type field")) nb_path end
       Some("load") -> do
         DebugLog.append("ws", "load")
-        match File.read(nb_path) do
+        match Host.read(nb_path) do
         Err(e) -> WebSocket.send_frame(socket, err_frame(to_string(e)))
         Ok(content) -> do
           let cells = parse_cells(content)
@@ -181,7 +181,7 @@ mod WsSession do
           if String.byte_size(content) > 50000000 do
             WebSocket.send_frame(socket, err_frame("notebook too large (> 50 MB)"))
           else
-            match File.write(nb_path, content) do
+            match Host.write(nb_path, content) do
             Err(e) -> WebSocket.send_frame(socket, err_frame(to_string(e)))
             Ok(_) -> WebSocket.send_frame(socket, TextFrame("{\"type\":\"saved\"}"))
             end
@@ -206,14 +206,14 @@ mod WsSession do
               nb_path
             else
             let abs_path = if String.starts_with(new_path, "/") do new_path
-              else System.cwd() ++ "/" ++ new_path
+              else Host.cwd() ++ "/" ++ new_path
               end
             let dir = Path.dirname(abs_path)
-            if not(File.exists(dir)) do
+            if not(Host.exists(dir)) do
               WebSocket.send_frame(socket, err_frame("directory does not exist: " ++ dir))
               nb_path
             else
-              match File.write(abs_path, content) do
+              match Host.write(abs_path, content) do
               Err(e) -> do WebSocket.send_frame(socket, err_frame(to_string(e))) nb_path end
               Ok(_) -> do
                 let title = Path.basename(abs_path)
@@ -239,7 +239,7 @@ mod WsSession do
         match idx_opt do
         None -> WebSocket.send_frame(socket, err_frame("missing index"))
         Some(idx) -> do
-          match File.read(nb_path) do
+          match Host.read(nb_path) do
           Err(e) -> WebSocket.send_frame(socket, err_frame(to_string(e)))
           Ok(content) -> do
             let cells = parse_cells(content)

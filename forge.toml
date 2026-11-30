@@ -5,9 +5,6 @@ type = "tool"
 description = "Interactive notebook for March — Livebook-style in the browser"
 author = ""
 
-[deps]
-bastion = { registry = "forge", version = "0.3.1" }
-
 [archive]
 
 [archive.task.scroll.serve]

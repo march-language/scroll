@@ -91,33 +91,11 @@ pfn sanitize_sid(sid)    do String.replace_all(sid, "/", "_") end
 pfn rt_out_path(sid)     do "/tmp/__scroll_rt_" ++ sanitize_sid(sid) ++ ".out" end
 pfn rt_err_path(sid)     do "/tmp/__scroll_rt_" ++ sanitize_sid(sid) ++ ".err" end
 
--- Encode / decode a LiveProcess as "pid:sid" for Vault storage.
-pfn encode_proc(proc) do
-  match proc do
-    LiveProcess(pid, sid) ->
-      String.from_int(pid) ++ ":" ++ String.from_int(sid)
-  end
-end
-
-pfn decode_proc(s) do
-  match String.split_first(s, ":") do
-    None -> None
-    Some((pid_s, sid_s)) ->
-      match (String.to_int(pid_s), String.to_int(sid_s)) do
-        (Ok(pid), Ok(sid)) -> Some(LiveProcess(pid, sid))
-        _ -> None
-      end
-  end
-end
-
 -- ── Process lifecycle ─────────────────────────────────────────────────────────
 
 -- Return an already-running REPL proc, or None.
 pfn get_proc(session_id) do
-  match Vault.ns_get(rt_ns(), rt_proc_key(session_id)) do
-    None -> None
-    Some(s) -> decode_proc(s)
-  end
+  Host.proc_get(rt_proc_key(session_id))
 end
 
 -- Returns true iff every byte of s is in [A-Za-z0-9_].
@@ -173,7 +151,7 @@ end
 fn start_runtime(session_id, march_bin, env_str) do
   let ep = env_prefix(env_str)
   let existing_proc = get_proc(session_id)
-  let stored_ep = match Vault.ns_get(rt_ns(), rt_env_key(session_id)) do
+  let stored_ep = match Host.ns_get(rt_ns(), rt_env_key(session_id)) do
     Some(s) -> s
     None    -> ""
   end
@@ -189,10 +167,10 @@ fn start_runtime(session_id, march_bin, env_str) do
     -- Don't truncate: File.write creates a new inode, invalidating the REPL's
     -- stdout FD.  Instead record the current file size; poll functions scan from
     -- that offset so they only see output from this run.
-    let out_start = match File.read(outp) do Ok(s) -> String.byte_size(s) | Err(_) -> 0 end
-    let err_start = match File.read(errp) do Ok(s) -> String.byte_size(s) | Err(_) -> 0 end
-    let _ = Vault.ns_set(rt_ns(), rt_out_start_key(session_id), String.from_int(out_start))
-    let _ = Vault.ns_set(rt_ns(), rt_err_start_key(session_id), String.from_int(err_start))
+    let out_start = match Host.read(outp) do Ok(s) -> String.byte_size(s) | Err(_) -> 0 end
+    let err_start = match Host.read(errp) do Ok(s) -> String.byte_size(s) | Err(_) -> 0 end
+    let _ = Host.ns_set(rt_ns(), rt_out_start_key(session_id), String.from_int(out_start))
+    let _ = Host.ns_set(rt_ns(), rt_err_start_key(session_id), String.from_int(err_start))
     match existing_proc do
       Some(proc) -> Ok(proc)
       None       -> Err("unreachable: can_reuse but no proc")
@@ -205,39 +183,49 @@ fn start_runtime(session_id, march_bin, env_str) do
     None -> ()
     Some(proc) ->
       let _ = Process.kill(proc)
-      let _ = Vault.ns_drop(rt_ns(), rt_proc_key(session_id))
+      let _ = Host.proc_drop(rt_proc_key(session_id))
       ()
   end
-  let _ = Vault.ns_drop(rt_ns(), rt_cell_state_key(session_id))
+  let _ = Host.ns_drop(rt_ns(), rt_cell_state_key(session_id))
 
-  let _ = File.write(outp, "")
-  let _ = File.write(errp, "")
-  let _ = Vault.ns_set(rt_ns(), rt_out_start_key(session_id), "0")
-  let _ = Vault.ns_set(rt_ns(), rt_err_start_key(session_id), "0")
+  let _ = Host.write(outp, "")
+  let _ = Host.write(errp, "")
+  let _ = Host.ns_set(rt_ns(), rt_out_start_key(session_id), "0")
+  let _ = Host.ns_set(rt_ns(), rt_err_start_key(session_id), "0")
 
   -- Generate a per-session random sentinel so user output that happens to
   -- contain the old fixed string "__SCROLL_DONE__" cannot corrupt the counter.
   -- We combine PID and monotonic timestamp — unique per server process start
   -- and per session within a run.  The REPL reads MARCH_SCROLL_SENTINEL and
   -- emits it instead of the hardcoded "__SCROLL_DONE__" string.
-  let sentinel_token = "__SCROLL_" ++ String.from_int(System.pid()) ++
+  let sentinel_token = "__SCROLL_" ++ String.from_int(Host.pid()) ++
                        "_" ++ String.from_int(System.monotonic_time()) ++ "__"
-  let _ = Vault.ns_set(rt_ns(), rt_sentinel_key(session_id), sentinel_token)
+  let _ = Host.ns_set(rt_ns(), rt_sentinel_key(session_id), sentinel_token)
 
   -- MARCH_SCROLL_MODE=1 activates sentinel output in the REPL.
   -- MARCH_SCROLL_SENTINEL=<token> overrides the default sentinel string.
   -- We use `export` before `exec` because exec in POSIX sh does not accept
   -- inline KEY=val assignments the way a normal command invocation does.
-  let shell = ep ++ "export MARCH_SCROLL_MODE=1; " ++
+  -- Cells run in the March interpreter unless the notebook's Env sets
+  -- MARCH_REPL_INTERP=0: it starts in about a second and runs every cell
+  -- shape, where the REPL JIT needs a long first-start precompile and does
+  -- not yet call functions of a module defined in an earlier cell.
+  -- `forge notebook serve` passes the notebook project's lib/ and dependency
+  -- paths in FORGE_NB_LIB_PATH (the REPL sees them after Scroll's own) and
+  -- the project's dependency grants file in FORGE_NB_DEP_GRANTS.
+  let shell = "export MARCH_REPL_INTERP=1; " ++
+              "if [ -n \"$FORGE_NB_LIB_PATH\" ]; then export MARCH_LIB_PATH=\"$MARCH_LIB_PATH:$FORGE_NB_LIB_PATH\"; fi; " ++
+              "if [ -n \"$FORGE_NB_DEP_GRANTS\" ]; then export MARCH_DEP_GRANTS=\"$FORGE_NB_DEP_GRANTS\"; fi; " ++
+              ep ++ "export MARCH_SCROLL_MODE=1; " ++
               "export MARCH_JIT_BACKEND=orc; " ++
               "export MARCH_SCROLL_SENTINEL=" ++ sh_quote(sentinel_token) ++ "; exec " ++
               sh_quote(march_bin) ++ " repl >" ++ outp ++ " 2>" ++ errp
 
-  match Process.spawn_async("sh", ["-c", shell]) do
+  match Host.spawn_async("sh", ["-c", shell]) do
     Err(msg) -> Err("failed to start runtime: " ++ msg)
     Ok(proc) ->
-      let _ = Vault.ns_set(rt_ns(), rt_proc_key(session_id), encode_proc(proc))
-      let _ = Vault.ns_set(rt_ns(), rt_env_key(session_id), ep)
+      let _ = Host.proc_set(rt_proc_key(session_id), proc)
+      let _ = Host.ns_set(rt_ns(), rt_env_key(session_id), ep)
       Ok(proc)
   end
 
@@ -254,18 +242,18 @@ fn stop_runtime(session_id) do
       let _ = Process.wait_proc(proc)
       ()
   end
-  let _ = Vault.ns_drop(rt_ns(), rt_proc_key(session_id))
-  let _ = Vault.ns_drop(rt_ns(), rt_out_key(session_id))
-  let _ = Vault.ns_drop(rt_ns(), rt_skip_key(session_id))
-  let _ = Vault.ns_drop(rt_ns(), rt_sentinel_key(session_id))
-  let _ = Vault.ns_drop(rt_ns(), rt_env_key(session_id))
-  let _ = Vault.ns_drop(rt_ns(), rt_cell_state_key(session_id))
-  let _ = Vault.ns_drop(rt_ns(), rt_out_start_key(session_id))
-  let _ = Vault.ns_drop(rt_ns(), rt_err_start_key(session_id))
-  let _ = Vault.ns_drop(rt_ns(), rt_result_stdout_key(session_id))
-  let _ = Vault.ns_drop(rt_ns(), rt_result_stderr_key(session_id))
-  let _ = File.delete(rt_out_path(session_id))
-  let _ = File.delete(rt_err_path(session_id))
+  let _ = Host.proc_drop(rt_proc_key(session_id))
+  let _ = Host.ns_drop(rt_ns(), rt_out_key(session_id))
+  let _ = Host.ns_drop(rt_ns(), rt_skip_key(session_id))
+  let _ = Host.ns_drop(rt_ns(), rt_sentinel_key(session_id))
+  let _ = Host.ns_drop(rt_ns(), rt_env_key(session_id))
+  let _ = Host.ns_drop(rt_ns(), rt_cell_state_key(session_id))
+  let _ = Host.ns_drop(rt_ns(), rt_out_start_key(session_id))
+  let _ = Host.ns_drop(rt_ns(), rt_err_start_key(session_id))
+  let _ = Host.ns_drop(rt_ns(), rt_result_stdout_key(session_id))
+  let _ = Host.ns_drop(rt_ns(), rt_result_stderr_key(session_id))
+  let _ = Host.delete(rt_out_path(session_id))
+  let _ = Host.delete(rt_err_path(session_id))
   ()
 end
 
@@ -387,7 +375,7 @@ fn write_cells(session_id, proc, cells, run_through_idx) do
     Err("no code cells at or before index " ++ String.from_int(run_through_idx))
   else
 
-  let committed = match Vault.ns_get(rt_ns(), rt_cell_state_key(session_id)) do
+  let committed = match Host.ns_get(rt_ns(), rt_cell_state_key(session_id)) do
     None    -> Nil
     Some(s) -> decode_cell_state(s)
   end
@@ -416,9 +404,9 @@ fn write_cells(session_id, proc, cells, run_through_idx) do
       1 + (num_code_cells - 1)
     end
 
-  let _ = Vault.ns_set(rt_ns(), rt_cell_state_key(session_id), encode_cell_state(srcs))
-  let _ = Vault.ns_set(rt_ns(), rt_skip_key(session_id), String.from_int(skip_count))
-  let _ = Vault.ns_set(rt_ns(), rt_out_key(session_id), rt_out_path(session_id))
+  let _ = Host.ns_set(rt_ns(), rt_cell_state_key(session_id), encode_cell_state(srcs))
+  let _ = Host.ns_set(rt_ns(), rt_skip_key(session_id), String.from_int(skip_count))
+  let _ = Host.ns_set(rt_ns(), rt_out_key(session_id), rt_out_path(session_id))
   Ok(skip_count)
 
   end
@@ -429,7 +417,7 @@ end
 -- Look up the per-session sentinel token.  Falls back to the legacy fixed
 -- string if no token is stored (e.g. REPL predates MARCH_SCROLL_SENTINEL).
 pfn sentinel_for(session_id) do
-  match Vault.ns_get(rt_ns(), rt_sentinel_key(session_id)) do
+  match Host.ns_get(rt_ns(), rt_sentinel_key(session_id)) do
     Some(tok) -> tok
     None -> "__SCROLL_DONE__"
   end
@@ -493,20 +481,20 @@ end
 -- with complex ADT return types (Option<(String, List, Option)> hangs cross-module).
 -- Session.march reads the stored result via poll_read_stdout / poll_read_stderr.
 fn poll_result_ready(session_id) do
-  match Vault.ns_get(rt_ns(), rt_skip_key(session_id)) do
+  match Host.ns_get(rt_ns(), rt_skip_key(session_id)) do
     None -> do
       -- No active run — store an error result and report done.
-      let _ = Vault.ns_set(rt_ns(), rt_result_stdout_key(session_id), "")
-      let _ = Vault.ns_set(rt_ns(), rt_result_stderr_key(session_id), "no active run for this session")
+      let _ = Host.ns_set(rt_ns(), rt_result_stdout_key(session_id), "")
+      let _ = Host.ns_set(rt_ns(), rt_result_stderr_key(session_id), "no active run for this session")
       true
     end
     Some(skip_s) ->
       let skip = match String.to_int(skip_s) do Ok(n) -> n | Err(_) -> 0 end
       let outp = rt_out_path(session_id)
-      match File.read(outp) do
+      match Host.read(outp) do
         Err(_) -> false
         Ok(raw_content) ->
-          let file_start = match Vault.ns_get(rt_ns(), rt_out_start_key(session_id)) do
+          let file_start = match Host.ns_get(rt_ns(), rt_out_start_key(session_id)) do
             Some(s) -> match String.to_int(s) do Ok(n) -> n | Err(_) -> 0 end
             None -> 0
           end
@@ -537,18 +525,18 @@ fn poll_result_ready(session_id) do
                   let clean_out = strip_repl_noise(out)
                   -- Surface stderr, filtering timing lines.
                   let errp = rt_err_path(session_id)
-                  let err_start = match Vault.ns_get(rt_ns(), rt_err_start_key(session_id)) do
+                  let err_start = match Host.ns_get(rt_ns(), rt_err_start_key(session_id)) do
                     Some(s) -> match String.to_int(s) do Ok(n) -> n | Err(_) -> 0 end
                     None -> 0
                   end
-                  let err_raw = match File.read(errp) do
+                  let err_raw = match Host.read(errp) do
                     Ok(s) -> trim(String.slice(s, err_start, String.byte_size(s) - err_start))
                     Err(_) -> ""
                   end
                   let err_raw = filter_timing(err_raw)
                   -- Store results in Vault for session.march to read.
-                  let _ = Vault.ns_set(rt_ns(), rt_result_stdout_key(session_id), clean_out)
-                  let _ = Vault.ns_set(rt_ns(), rt_result_stderr_key(session_id), err_raw)
+                  let _ = Host.ns_set(rt_ns(), rt_result_stdout_key(session_id), clean_out)
+                  let _ = Host.ns_set(rt_ns(), rt_result_stderr_key(session_id), err_raw)
                   true
               end
           end
@@ -559,7 +547,7 @@ end
 -- Read the stored stdout after poll_result_ready returned true.
 -- Returns empty string if no result is stored (shouldn't happen in normal flow).
 fn poll_read_stdout(session_id) do
-  match Vault.ns_get(rt_ns(), rt_result_stdout_key(session_id)) do
+  match Host.ns_get(rt_ns(), rt_result_stdout_key(session_id)) do
     Some(s) -> s
     None    -> ""
   end
@@ -567,7 +555,7 @@ end
 
 -- Read the stored stderr after poll_result_ready returned true.
 fn poll_read_stderr(session_id) do
-  match Vault.ns_get(rt_ns(), rt_result_stderr_key(session_id)) do
+  match Host.ns_get(rt_ns(), rt_result_stderr_key(session_id)) do
     Some(s) -> s
     None    -> ""
   end
@@ -598,15 +586,15 @@ pfn split_at_sentinel(remaining, session_id) do
 end
 
 fn poll_live(session_id) do
-  match Vault.ns_get(rt_ns(), rt_skip_key(session_id)) do
+  match Host.ns_get(rt_ns(), rt_skip_key(session_id)) do
     None -> None
     Some(skip_s) ->
       let skip = match String.to_int(skip_s) do Ok(n) -> n | Err(_) -> 0 end
       let outp = rt_out_path(session_id)
-      match File.read(outp) do
+      match Host.read(outp) do
         Err(_) -> None
         Ok(raw_content) ->
-          let file_start = match Vault.ns_get(rt_ns(), rt_out_start_key(session_id)) do
+          let file_start = match Host.ns_get(rt_ns(), rt_out_start_key(session_id)) do
             Some(s) -> match String.to_int(s) do Ok(n) -> n | Err(_) -> 0 end
             None -> 0
           end

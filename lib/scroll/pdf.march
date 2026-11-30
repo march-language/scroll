@@ -28,7 +28,7 @@ The browser renders it using `<embed>` with a download fallback.
     ()
 """
 fn show(b64 : String) : () do
-  print(make_sentinel(b64))
+  Authority.must(IO.write(make_sentinel(b64)))
 end
 
 end
