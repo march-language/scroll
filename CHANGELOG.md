@@ -7,6 +7,8 @@ and Scroll adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-11-30
+
 ### Added
 - **Data tables.** `ScrollTable.csv`, `json`, `json_at`, `json_value`, `rows` and
   `data_frame` show data as a sortable, filterable, paged table with each column's

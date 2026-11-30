@@ -1,6 +1,8 @@
 [package]
 name = "scroll"
-version = "0.1.6"
+version = "0.2.0"
+march = ">= 0.8.0"
+license = "MIT"
 type = "tool"
 description = "Interactive notebook for March — Livebook-style in the browser"
 author = ""
