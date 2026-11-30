@@ -207,9 +207,11 @@ fn start_runtime(session_id, march_bin, env_str) do
   -- We use `export` before `exec` because exec in POSIX sh does not accept
   -- inline KEY=val assignments the way a normal command invocation does.
   -- Cells run in the March interpreter unless the notebook's Env sets
-  -- MARCH_REPL_INTERP=0: it starts in about a second and runs every cell
-  -- shape, where the REPL JIT needs a long first-start precompile and does
-  -- not yet call functions of a module defined in an earlier cell.
+  -- MARCH_REPL_INTERP=0: it starts in about a second, where the REPL JIT
+  -- needs a long first-start precompile, and the JIT runs a top-level
+  -- `let`'s right-hand side twice (so a control or a print in one appears
+  -- twice). Up to March 0.8.0 the JIT also could not call functions of a
+  -- module defined in an earlier cell.
   -- `forge notebook serve` passes the notebook project's lib/ and dependency
   -- paths in FORGE_NB_LIB_PATH (the REPL sees them after Scroll's own) and
   -- the project's dependency grants file in FORGE_NB_DEP_GRANTS.
