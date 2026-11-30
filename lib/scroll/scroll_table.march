@@ -176,7 +176,7 @@ mod ScrollTable do
   doc "A JSON number as table text: integral values without a decimal point."
   fn number_text(x : Float) : String do
     let r = float_to_int(x)
-    if int_to_float(r) == x && x < 1.0e15 && x > -1.0e15 do String.from_int(r)
+    if int_to_float(r) == x && x < 1000000000000000.0 && x > 0.0 -. 1000000000000000.0 do String.from_int(r)
     else to_string(x)
     end
   end

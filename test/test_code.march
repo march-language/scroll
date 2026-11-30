@@ -9,6 +9,7 @@
 --            forge test --filter 'ScrollCode.fenced'
 
 mod TestCode do
+  needs IO.Clock
   needs IO.Process
 
 -- ── Property-test helpers ────────────────────────────────────────────────────
