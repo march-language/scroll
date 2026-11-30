@@ -180,7 +180,7 @@ MARCH_LIB_PATH=lib:lib/scroll march test test/test_scroll.march
 MARCH_LIB_PATH=lib:lib/scroll march test test/test_scroll_data.march
 
 # Browser-side unit tests (dependency analysis)
-node --test test/js/
+node --test test/js/scroll-deps.test.cjs
 
 # End-to-end tests over the notebook WebSocket protocol
 python3 test/test_scroll.py

@@ -69,3 +69,21 @@ test("a module definition makes its callers dependents", () => {
   const cells = [code("mod Report do\n  fn mae(x) do x end\nend"), code("Report.mae(3)")];
   assert.deepEqual(D.affected(cells, 0), [0, 1]);
 });
+
+test("controlBinding finds the name a control is bound to", () => {
+  const src = 'let model = ScrollInput.select("Model", ["a", "b"], "a")\nlet horizon = ScrollInput.slider("Horizon (days)", 7, 60, 30)';
+  assert.equal(D.controlBinding(src, "Model"), "model");
+  assert.equal(D.controlBinding(src, "Horizon (days)"), "horizon");
+  assert.equal(D.controlBinding(src, "Missing"), null);
+});
+
+test("changing one control leaves the users of the others alone", () => {
+  const cells = [
+    code("let data = load()"),
+    code('let model = ScrollInput.select("Model", ["a"], "a")\nlet horizon = ScrollInput.slider("H", 1, 9, 3)'),
+    code("chart(data, model, horizon)"),
+    code("backtest(data, horizon)"),
+  ];
+  assert.deepEqual(D.affectedByNames(cells, 1, ["model"]), [1, 2]);
+  assert.deepEqual(D.affectedByNames(cells, 1, ["horizon"]), [1, 2, 3]);
+});

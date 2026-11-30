@@ -75,7 +75,38 @@
     return out;
   }
 
-  const api = {stripCode, defines, uses, affected};
+  // The name a control is bound to in `src`: the `x` of
+  // `let x = ScrollInput.<kind>("<label>", ...)`, or null.
+  function controlBinding(src, label) {
+    const want = JSON.stringify(label);
+    for (const line of src.split("\n")) {
+      const m = line.match(/^\s*let\s+([a-z_][A-Za-z0-9_']*)\s*=\s*ScrollInput\.[a-z_]+\(\s*("(?:[^"\\]|\\.)*")/);
+      if (m && m[2] === want) return m[1];
+    }
+    return null;
+  }
+
+  // Like `affected`, but starting from the given names only: `idx` itself
+  // (it re-reads the control) and the later cells that use one of `names`,
+  // directly or through what those cells define.  Changing one control in a
+  // cell that defines several then leaves the users of the others alone.
+  function affectedByNames(cells, idx, names) {
+    const out = [idx];
+    const changed = new Set(names);
+    for (let k = idx + 1; k < cells.length; k++) {
+      if (cells[k].kind !== "code") continue;
+      const u = uses(cells[k].source || "");
+      let hit = false;
+      for (const n of changed) if (u.has(n)) { hit = true; break; }
+      if (hit) {
+        out.push(k);
+        for (const n of defines(cells[k].source || "")) changed.add(n);
+      }
+    }
+    return out;
+  }
+
+  const api = {stripCode, defines, uses, affected, controlBinding, affectedByNames};
   root.ScrollDeps = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;
 })(typeof window !== "undefined" ? window : globalThis);

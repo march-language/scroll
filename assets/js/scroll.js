@@ -132,6 +132,11 @@ function handleMsg(msg) {
     }
   } else if (msg.type === "output") {
     const idx = msg.index;
+    // Two polls can be in flight when a cell finishes, and both answer with
+    // its output.  Only the first counts: the second used to advance Run All
+    // a second time, starting the next cell while the one before it was still
+    // running, after which every output landed one cell late.
+    if (!cells[idx] || !cells[idx].running) return;
     stopRunPoll(idx);
     stopHungTimer(idx);
     if (cells[idx]) {
@@ -158,7 +163,7 @@ function handleMsg(msg) {
       }
       return;
     }
-    if (pendingRun !== null) {
+    if (pendingRun !== null && pendingRun === idx) {
       runAllDone++;
       // 5.6: on error during run-all, scroll error cell into view and set status
       if (msg.error) {
@@ -187,7 +192,12 @@ function handleMsg(msg) {
   } else if (msg.type === "input_set") {
     const idx = pendingInputCells[msg.label];
     delete pendingInputCells[msg.label];
-    if (idx !== undefined && cells[idx]) { markStale(idx); runStale(); }
+    if (idx !== undefined && cells[idx]) {
+      // Only the users of the name this control is bound to go stale.
+      const name = window.ScrollDeps ? ScrollDeps.controlBinding(cells[idx].source || "", msg.label) : null;
+      markStale(idx, name ? [name] : null);
+      runStale();
+    }
   } else if (msg.type === "restarted") {
     if (pendingRestartRun) { pendingRestartRun = false; runAll(); }
     else setStatus("ok", "restarted");
@@ -388,8 +398,10 @@ function restartRunAll() {
 let rerunQueue = [];            // code cell indices still to re-run, in order
 const pendingInputCells = {};   // control label -> index of the cell showing it
 
-function markStale(idx) {
-  const hit = window.ScrollDeps ? ScrollDeps.affected(cells, idx) : [idx];
+function markStale(idx, names) {
+  const hit = !window.ScrollDeps ? [idx]
+    : names ? ScrollDeps.affectedByNames(cells, idx, names)
+    : ScrollDeps.affected(cells, idx);
   hit.forEach(i => {
     if (!cells[i] || cells[i].kind !== "code") return;
     const was = cells[i]._dirty;

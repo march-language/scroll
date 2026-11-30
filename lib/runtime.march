@@ -214,14 +214,17 @@ fn start_runtime(session_id, march_bin, env_str) do
   -- module defined in an earlier cell.
   -- `forge notebook serve` passes the notebook project's lib/ and dependency
   -- paths in FORGE_NB_LIB_PATH (the REPL sees them after Scroll's own) and
-  -- the project's dependency grants file in FORGE_NB_DEP_GRANTS.
+  -- the project's dependency grants file in FORGE_NB_DEP_GRANTS, and the
+  -- project's native code as `march repl` flags in FORGE_NB_REPL_ARGS
+  -- (already shell-quoted: `eval set --` parses them into "$@").
   let shell = "export MARCH_REPL_INTERP=1; " ++
               "if [ -n \"$FORGE_NB_LIB_PATH\" ]; then export MARCH_LIB_PATH=\"$MARCH_LIB_PATH:$FORGE_NB_LIB_PATH\"; fi; " ++
               "if [ -n \"$FORGE_NB_DEP_GRANTS\" ]; then export MARCH_DEP_GRANTS=\"$FORGE_NB_DEP_GRANTS\"; fi; " ++
               ep ++ "export MARCH_SCROLL_MODE=1; " ++
               "export MARCH_JIT_BACKEND=orc; " ++
-              "export MARCH_SCROLL_SENTINEL=" ++ sh_quote(sentinel_token) ++ "; exec " ++
-              sh_quote(march_bin) ++ " repl >" ++ outp ++ " 2>" ++ errp
+              "export MARCH_SCROLL_SENTINEL=" ++ sh_quote(sentinel_token) ++ "; " ++
+              "eval \"set -- $FORGE_NB_REPL_ARGS\"; exec " ++
+              sh_quote(march_bin) ++ " repl \"$@\" >" ++ outp ++ " 2>" ++ errp
 
   match Host.spawn_async("sh", ["-c", shell]) do
     Err(msg) -> Err("failed to start runtime: " ++ msg)
