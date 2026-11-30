@@ -1,0 +1,219 @@
+-- test/test_scroll_data.march
+-- Tests for the data-exploration modules notebooks import: ScrollTable
+-- (lib/scroll/scroll_table.march), ScrollChart (scroll_chart.march) and
+-- ScrollInput (scroll_input.march), plus Runtime.join_pipe_continuations.
+--
+-- The show/emit functions print sentinels to stdout, which tests cannot
+-- capture, so these test the payload builders and round-trip each sentinel
+-- through BlobParser.parse.
+--
+-- Run with:  MARCH_LIB_PATH=lib:lib/scroll march test test/test_scroll_data.march
+
+mod TestScrollData do
+  needs IO.Console
+  needs IO.FileRead
+
+pfn parse_json(text) do
+  match Json.parse(text) do
+    Ok(v) -> v
+    Err(msg) -> panic("not JSON: " ++ msg)
+  end
+end
+
+pfn jfield(v, k) do
+  match Json.get(v, k) do
+    Some(x) -> x
+    None -> panic("missing field " ++ k)
+  end
+end
+
+pfn jarr(v) do
+  match v do
+    Json.Array(items) -> items
+    _ -> panic("not an array")
+  end
+end
+
+pfn jstr(v) do
+  match v do
+    Json.Str(s) -> s
+    _ -> panic("not a string")
+  end
+end
+
+pfn jnum(v) do
+  match v do
+    Json.Number(x) -> x
+    _ -> panic("not a number")
+  end
+end
+
+-- ── ScrollTable ───────────────────────────────────────────────────────────────
+
+describe "ScrollTable.is_missing" do
+  test "empty, blank and placeholder cells are missing" do
+    assert (ScrollTable.is_missing(""))
+    assert (ScrollTable.is_missing("   "))
+    assert (ScrollTable.is_missing("NA"))
+    assert (ScrollTable.is_missing("null"))
+    assert (ScrollTable.is_missing("NaN"))
+  end
+
+  test "values are not missing" do
+    assert (not(ScrollTable.is_missing("0")))
+    assert (not(ScrollTable.is_missing("NAB")))
+  end
+end
+
+describe "ScrollTable.infer_type" do
+  test "integers, with signs, are int" do
+    assert (ScrollTable.infer_type(["1", "-2", "+30"]) == "int")
+  end
+
+  test "a decimal makes the column float" do
+    assert (ScrollTable.infer_type(["1", "2.5", "3e2"]) == "float")
+  end
+
+  test "missing cells do not change the type" do
+    assert (ScrollTable.infer_type(["1", "", "NA", "4"]) == "int")
+  end
+
+  test "booleans and dates" do
+    assert (ScrollTable.infer_type(["true", "False"]) == "bool")
+    assert (ScrollTable.infer_type(["2026-11-30", "2026-12-01T10:00"]) == "date")
+  end
+
+  test "anything else, or an all-missing column, is text" do
+    assert (ScrollTable.infer_type(["1", "x"]) == "text")
+    assert (ScrollTable.infer_type(["", "NA"]) == "text")
+  end
+end
+
+describe "ScrollTable.payload" do
+  test "columns carry name, type and missing count; missing cells are null" do
+    let p = parse_json(ScrollTable.payload(["day", "orders"], [["1", "96"], ["2", ""], ["3", "NA"]], "x.csv"))
+    let cols = jarr(jfield(p, "columns"))
+    assert (List.length(cols) == 2)
+    match cols do
+      Cons(_, Cons(orders, Nil)) ->
+        assert (jstr(jfield(orders, "name")) == "orders")
+        assert (jstr(jfield(orders, "type")) == "int")
+        assert (jnum(jfield(orders, "missing")) == 2.0)
+      _ -> assert false
+    end
+    assert (jnum(jfield(p, "total")) == 3.0)
+    assert (jstr(jfield(p, "source")) == "x.csv")
+    match jarr(jfield(p, "rows")) do
+      Cons(_, Cons(row2, _)) ->
+        match jarr(row2) do
+          Cons(_, Cons(Json.Null, Nil)) -> assert true
+          _ -> assert false
+        end
+      _ -> assert false
+    end
+  end
+
+  test "short rows are padded and long rows trimmed to the header" do
+    let p = parse_json(ScrollTable.payload(["a", "b"], [["1"], ["1", "2", "3"]], ""))
+    match jarr(jfield(p, "rows")) do
+      Cons(r1, Cons(r2, Nil)) ->
+        assert (List.length(jarr(r1)) == 2)
+        assert (List.length(jarr(r2)) == 2)
+      _ -> assert false
+    end
+  end
+
+  test "the sentinel round-trips through BlobParser" do
+    let payload = ScrollTable.payload(["a"], [["1"]], "")
+    let (_, blobs) = BlobParser.parse(ScrollTable.make_sentinel(payload))
+    match blobs do
+      Cons((mime, data), Nil) ->
+        assert (mime == ScrollTable.mime())
+        assert (data == payload)
+      _ -> assert false
+    end
+  end
+end
+
+describe "ScrollTable.number_text" do
+  test "integral values print without a decimal point" do
+    assert (ScrollTable.number_text(672.0) == "672")
+    assert (ScrollTable.number_text(-3.0) == "-3")
+  end
+
+  test "fractions keep their digits" do
+    assert (ScrollTable.number_text(0.25) == "0.25")
+  end
+end
+
+-- ── ScrollChart ───────────────────────────────────────────────────────────────
+
+describe "ScrollChart.to_spec" do
+  test "one layer per series, in the order added, with title and axis labels" do
+    let spec = ScrollChart.new()
+      |> ScrollChart.title("Errors")
+      |> ScrollChart.x_label("Lead")
+      |> ScrollChart.y_label("MAE")
+      |> ScrollChart.line("a", [1.0, 2.0], [3.0, 4.0])
+      |> ScrollChart.band("b", [1.0, 2.0], [1.0, 2.0], [2.0, 3.0])
+      |> ScrollChart.to_spec()
+    let v = parse_json(spec)
+    assert (jstr(jfield(v, "title")) == "Errors")
+    let layers = jarr(jfield(v, "layer"))
+    assert (List.length(layers) == 2)
+    match layers do
+      Cons(first, Cons(second, Nil)) ->
+        assert (jstr(jfield(jfield(first, "mark"), "type")) == "line")
+        assert (jstr(jfield(jfield(second, "mark"), "type")) == "area")
+        assert (jstr(jfield(jfield(jfield(first, "encoding"), "x"), "title")) == "Lead")
+      _ -> assert false
+    end
+  end
+
+  test "NaN values are left out of the data" do
+    let v = parse_json(ScrollChart.new() |> ScrollChart.line("a", [1.0, 2.0, 3.0], [1.0, float_nan(), 3.0]) |> ScrollChart.to_spec())
+    match jarr(jfield(v, "layer")) do
+      Cons(layer, Nil) -> assert (List.length(jarr(jfield(jfield(layer, "data"), "values"))) == 2)
+      _ -> assert false
+    end
+  end
+
+  test "dates make the x axis temporal" do
+    let v = parse_json(ScrollChart.new() |> ScrollChart.line_dates("a", ["2026-11-01"], [1.0]) |> ScrollChart.to_spec())
+    match jarr(jfield(v, "layer")) do
+      Cons(layer, Nil) -> assert (jstr(jfield(jfield(jfield(layer, "encoding"), "x"), "type")) == "temporal")
+      _ -> assert false
+    end
+  end
+end
+
+-- ── ScrollInput ───────────────────────────────────────────────────────────────
+
+describe "ScrollInput.make_sentinel" do
+  test "a control's spec round-trips through BlobParser" do
+    let spec = Json.Object([("label", Json.Str("Model")), ("kind", Json.Str("select")), ("value", Json.Str("a"))])
+    let (_, blobs) = BlobParser.parse(ScrollInput.make_sentinel(spec))
+    match blobs do
+      Cons((mime, data), Nil) ->
+        assert (mime == ScrollInput.mime())
+        assert (jstr(jfield(parse_json(data), "label")) == "Model")
+      _ -> assert false
+    end
+  end
+end
+
+-- ── Runtime.join_pipe_continuations ───────────────────────────────────────────
+
+describe "Runtime.join_pipe_continuations" do
+  test "lines starting |> join the line before them" do
+    let src = "let c = new()\n  |> title(\"x\")\n  |> show()\nlet d = 1"
+    assert (Runtime.join_pipe_continuations(src) == "let c = new() |> title(\"x\") |> show()\nlet d = 1")
+  end
+
+  test "source without leading pipes is unchanged" do
+    let src = "let a = 1 |>\n  f\nlet b = 2"
+    assert (Runtime.join_pipe_continuations(src) == src)
+  end
+end
+
+end

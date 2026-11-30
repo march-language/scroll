@@ -7,7 +7,7 @@ mod DebugLog do
 
   -- debug_log.march — Lightweight append-only log for debugging scroll sessions.
   --
-  -- Previously used Process.run("date") and Process.run("sh -c echo >> file") for
+  -- Previously used Host.run("date") and Host.run("sh -c echo >> file") for
   -- every append, which forked two processes per log line.  Under live-output
   -- polling (300 ms poll × 2 forks) this added ≥6 forks/sec.
   -- Now uses System.monotonic_time() for timestamps and File.append for writes.
@@ -16,17 +16,17 @@ mod DebugLog do
   pfn path_key() do "path" end
 
   pfn log_path() do
-    match Vault.ns_get(log_ns(), path_key()) do
+    match Host.ns_get(log_ns(), path_key()) do
       Some(p) -> p
       None -> "/tmp/scroll_debug.log"
     end
   end
 
   fn start_log(nb_path) do
-    let pid = String.from_int(System.pid())
+    let pid = String.from_int(Host.pid())
     let p = "/tmp/scroll_" ++ pid ++ "_debug.log"
-    let _ = Vault.ns_set(log_ns(), path_key(), p)
-    let _ = File.write(p, "")
+    let _ = Host.ns_set(log_ns(), path_key(), p)
+    let _ = Host.write(p, "")
     append("log", "session started for " ++ nb_path)
     p
   end
@@ -35,12 +35,12 @@ mod DebugLog do
     let ts = timestamp()
     let line = ts ++ " [" ++ category ++ "] " ++ message ++ "\n"
     let path = log_path()
-    let _ = File.append(path, line)
+    let _ = Host.append(path, line)
     ()
   end
 
   fn read_all() do
-    match File.read(log_path()) do
+    match Host.read(log_path()) do
       Ok(s) -> s
       Err(_) -> ""
     end

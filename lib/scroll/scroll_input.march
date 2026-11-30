@@ -1,0 +1,131 @@
+-- lib/scroll/scroll_input.march — Controls whose value a cell reads.
+--
+--   import ScrollInput
+--
+--   let model = ScrollInput.select("Model", ["Weekly naive", "Chronos-2 Small"], "Chronos-2 Small")
+--   let last_lead = ScrollInput.slider("Last lead (hours)", 1, 24, 24)
+--
+-- Each call shows a control in the cell's output and returns the control's
+-- current value (the default until someone changes it). Changing the control
+-- re-runs this cell and the cells that use what it defines, and nothing else,
+-- so data loaded earlier is not loaded again.
+--
+-- The notebook keeps the values in a JSON file, `{"<label>": <value>, ...}`,
+-- named by SCROLL_INPUTS in the REPL's environment; outside Scroll every call
+-- returns its default. A control's label is its key, so two controls in one
+-- notebook need different labels.
+--
+-- Each call prints one `__SCROLL_BLOB__` block of type
+-- `application/vnd.scroll.input+json`:
+--   {"label":"Model","kind":"select","options":["a","b"],"value":"b"}
+-- (`slider` adds min/max/step, `number` adds step).
+
+mod ScrollInput do
+  needs IO.Console
+  needs IO.FileRead
+
+  doc "The MIME type the notebook renders as a control."
+  fn mime() : String do "application/vnd.scroll.input+json" end
+
+  -- ── Stored values ──────────────────────────────────────────────────────────
+
+  doc "The stored value for `label`, if the notebook has one."
+  fn stored(label : String) : Option(JsonValue) do
+    match System.env("SCROLL_INPUTS") do
+      Ok(Some(path)) ->
+        match File.read(path) do
+          Ok(Ok(text)) ->
+            match Json.parse(text) do
+              Ok(values) -> Json.get(values, label)
+              Err(_) -> None
+            end
+          _ -> None
+        end
+      _ -> None
+    end
+  end
+
+  doc "The sentinel block that displays a control (for tests and composition)."
+  fn make_sentinel(spec : JsonValue) : String do
+    "__SCROLL_BLOB__:" ++ mime() ++ ":" ++ Json.to_string(spec) ++ "\n__SCROLL_BLOB_END__\n"
+  end
+
+  pfn emit(spec : JsonValue) : Unit do
+    let _ = IO.write(make_sentinel(spec))
+    ()
+  end
+
+  pfn clamp(x : Int, lo : Int, hi : Int) : Int do
+    if x < lo do lo else if x > hi do hi else x end end
+  end
+
+  -- ── Controls ───────────────────────────────────────────────────────────────
+
+  doc """
+  A drop-down of `options`. Returns the chosen option, or `default` when
+  nothing valid is stored.
+  """
+  fn select(label : String, options : List(String), default : String) : String do
+    let value = match stored(label) do
+      Some(Json.Str(s)) -> if List.member(options, s) do s else default end
+      _ -> default
+    end
+    emit(Json.Object([
+      ("label", Json.Str(label)), ("kind", Json.Str("select")),
+      ("options", Json.Array(List.map(options, fn o -> Json.Str(o)))),
+      ("value", Json.Str(value))
+    ]))
+    value
+  end
+
+  doc "A slider over the integers `min`..`max` (inclusive). Returns the chosen value."
+  fn slider(label : String, min : Int, max : Int, default : Int) : Int do
+    let value = match stored(label) do
+      Some(Json.Number(x)) -> clamp(float_to_int(x), min, max)
+      _ -> clamp(default, min, max)
+    end
+    emit(Json.Object([
+      ("label", Json.Str(label)), ("kind", Json.Str("slider")),
+      ("min", Json.Number(int_to_float(min))), ("max", Json.Number(int_to_float(max))),
+      ("step", Json.Number(1.0)), ("value", Json.Number(int_to_float(value)))
+    ]))
+    value
+  end
+
+  doc "A number field. Returns the entered number."
+  fn number(label : String, default : Float) : Float do
+    let value = match stored(label) do
+      Some(Json.Number(x)) -> x
+      _ -> default
+    end
+    emit(Json.Object([
+      ("label", Json.Str(label)), ("kind", Json.Str("number")),
+      ("step", Json.Str("any")), ("value", Json.Number(value))
+    ]))
+    value
+  end
+
+  doc "A one-line text field. Returns the entered text."
+  fn text(label : String, default : String) : String do
+    let value = match stored(label) do
+      Some(Json.Str(s)) -> s
+      _ -> default
+    end
+    emit(Json.Object([
+      ("label", Json.Str(label)), ("kind", Json.Str("text")), ("value", Json.Str(value))
+    ]))
+    value
+  end
+
+  doc "A checkbox. Returns whether it is ticked."
+  fn checkbox(label : String, default : Bool) : Bool do
+    let value = match stored(label) do
+      Some(Json.Bool(b)) -> b
+      _ -> default
+    end
+    emit(Json.Object([
+      ("label", Json.Str(label)), ("kind", Json.Str("checkbox")), ("value", Json.Bool(value))
+    ]))
+    value
+  end
+end

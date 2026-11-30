@@ -247,3 +247,47 @@ body{font-family:system-ui,-apple-system,sans-serif;background:var(--bg);color:v
 .cell-md blockquote{border-left:3px solid var(--acc);padding:12px 16px;margin:12px 0;background:var(--card);border-radius:0 6px 6px 0;font-size:14px;line-height:1.75;color:var(--dim)}
 .cell-md blockquote p{color:var(--dim);margin:2px 0;font-size:14px}
 .cell-md ol{margin:8px 0 8px 22px;color:var(--text)}
+/* ── ScrollTable (application/vnd.scroll.table+json) ─────────────────────── */
+.blob-table{border-top:1px solid var(--bdr);background:var(--code);padding:10px 18px}
+.scroll-table{font-size:13px;color:var(--code-text)}
+.st-bar{display:flex;align-items:center;gap:12px;margin-bottom:8px;flex-wrap:wrap}
+.st-source{font-family:'JetBrains Mono','Fira Code','SF Mono',monospace;font-size:12px;color:var(--acc2);max-width:50%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.st-summary{color:var(--dim);font-size:12px}
+.st-filter{margin-left:auto;background:var(--bg);border:1px solid var(--bdr);border-radius:5px;color:var(--text);padding:4px 9px;font-size:12px;width:200px;outline:none}
+.st-filter:focus{border-color:var(--acc)}
+.st-scroll{overflow:auto;max-height:420px;border:1px solid var(--bdr);border-radius:4px}
+.st-table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}
+.st-table thead th{position:sticky;top:0;background:color-mix(in srgb,var(--card) 92%,var(--bg));text-align:left;padding:6px 12px;border-bottom:1px solid var(--bdr);cursor:pointer;user-select:none;vertical-align:bottom;white-space:nowrap}
+.st-table thead th:hover{background:color-mix(in srgb,var(--acc) 10%,var(--card))}
+.st-name{font-weight:600;color:var(--bright)}
+.st-meta{display:flex;gap:6px;align-items:center;font-weight:400;margin-top:2px}
+.st-type{font-family:'JetBrains Mono','Fira Code','SF Mono',monospace;font-size:10.5px;padding:0 5px;border-radius:3px;background:color-mix(in srgb,var(--acc) 16%,transparent);color:var(--acc2)}
+.st-type-text{background:color-mix(in srgb,var(--dim) 20%,transparent);color:var(--dim)}
+.st-type-date{background:color-mix(in srgb,var(--ty) 18%,transparent);color:var(--ty)}
+.st-missing{font-size:10.5px;color:var(--ty)}
+.st-missing.st-none{color:var(--dim)}
+.st-table td{padding:4px 12px;border-bottom:1px solid color-mix(in srgb,var(--bdr) 60%,transparent);color:var(--code-text);white-space:nowrap;max-width:360px;overflow:hidden;text-overflow:ellipsis}
+.st-table tbody tr:hover td{background:color-mix(in srgb,var(--acc) 6%,transparent)}
+.st-num{text-align:right}
+.st-table thead th.st-num .st-meta{justify-content:flex-end}
+.st-null{color:var(--dim)!important}
+.st-foot{display:flex;justify-content:space-between;align-items:center;margin-top:6px;color:var(--dim);font-size:12px}
+.st-pager{display:flex;align-items:center;gap:6px}
+.st-page{background:var(--bg);border:1px solid var(--bdr);color:var(--text);border-radius:4px;width:24px;height:22px;cursor:pointer}
+.st-page:disabled{opacity:.35;cursor:default}
+/* ── ScrollChart (application/vnd.scroll.chart+json) ─────────────────────── */
+.blob-chart{border-top:1px solid var(--bdr);background:var(--code);padding:12px 18px}
+.sc-embed{width:100%}
+.sc-embed .vega-embed{width:100%}
+.sc-embed details summary{opacity:.6}
+[data-dirty] .blob-table,[data-dirty] .blob-chart{opacity:0.45;transition:opacity .2s}
+/* ── ScrollInput controls (application/vnd.scroll.input+json) ─────────────── */
+.blob-input{border-top:1px solid var(--bdr);background:var(--code);padding:8px 18px}
+.blob-input + .blob-input{border-top:none;padding-top:0}
+.scroll-input{display:flex;align-items:center;gap:10px;font-size:13px}
+.scroll-input label{color:var(--bright);font-weight:600;min-width:140px}
+.scroll-input select,.scroll-input input[type=number],.scroll-input input[type=text]{background:var(--bg);border:1px solid var(--bdr);border-radius:5px;color:var(--text);padding:4px 8px;font-size:13px;outline:none}
+.scroll-input select:focus,.scroll-input input:focus{border-color:var(--acc)}
+.scroll-input input[type=range]{flex:0 1 280px;accent-color:var(--acc)}
+.si-value{font-family:'JetBrains Mono','Fira Code','SF Mono',monospace;color:var(--acc2);min-width:3ch}
+#btn-run-stale:disabled{opacity:.45;cursor:default}

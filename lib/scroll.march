@@ -64,12 +64,12 @@ fn check_run_proc(idx, nb_path, conn_id)                    do Processes.check_r
 
 pfn next_conn_id() do
   let ns = "__scroll_conn__"
-  let n = match Vault.ns_get(ns, "counter") do
+  let n = match Host.ns_get(ns, "counter") do
     None -> 0
     Some(s) -> match String.to_int(s) do Ok(n) -> n | Err(_) -> 0 end
   end
-  let _ = Vault.ns_set(ns, "counter", String.from_int(n + 1))
-  String.from_int(System.pid()) ++ "_" ++ String.from_int(n)
+  let _ = Host.ns_set(ns, "counter", String.from_int(n + 1))
+  String.from_int(Host.pid()) ++ "_" ++ String.from_int(n)
 end
 
 -- ── Asset root ────────────────────────────────────────────────────────────────
@@ -81,20 +81,20 @@ end
 -- fall back to MARCH_LIB_PATH's first entry; forge lists a project's own
 -- lib dir there too, but ordered after its dependencies' lib dirs, so this
 -- fallback only picks the right root for a project with no dependencies —
--- it's a last resort, not the primary path. Final fallback is System.cwd().
+-- it's a last resort, not the primary path. Final fallback is Host.cwd().
 
 fn asset_root() do
-  match System.argv() do
+  match Host.argv() do
     Cons(_, Cons(mod_path, _)) -> Path.dirname(Path.dirname(mod_path))
     _ ->
-      match System.env("MARCH_LIB_PATH") do
+      match Host.env("MARCH_LIB_PATH") do
         Some(s) ->
           let first = match String.split_first(s, ":") do
             Some((head, _)) -> head
             None -> s
           end
           Path.dirname(first)
-        None -> System.cwd()
+        None -> Host.cwd()
       end
   end
 end
@@ -113,6 +113,13 @@ pfn security_headers(conn) do
   |> HttpServer.put_resp_header("referrer-policy", "strict-origin-when-cross-origin")
   |> HttpServer.put_resp_header("permissions-policy", "camera=(), microphone=(), geolocation=()")
   |> HttpServer.put_resp_header("cross-origin-opener-policy", "same-origin")
+end
+
+-- ── Request log ───────────────────────────────────────────────────────────────
+
+pfn log_request(conn, path) do
+  DebugLog.append("http", HttpServer.method_to_string(HttpServer.method(conn)) ++ " " ++ path ++
+    " -> " ++ String.from_int(HttpServer.status(conn)))
 end
 
 -- ── WebSocket upgrade handler ─────────────────────────────────────────────────
@@ -146,7 +153,7 @@ end
 -- ── CLI arg parsing ───────────────────────────────────────────────────────────
 
 pfn task_args() do
-  match System.env("FORGE_TASK_ARGS") do
+  match Host.env("FORGE_TASK_ARGS") do
     None    -> Nil
     Some(s) ->
       let parts = String.split(s, "\n")
@@ -197,27 +204,50 @@ pfn create_notebook(path) do
     None -> name
   end
   let content = "# " ++ name ++ "\n\n```march\nprintln(\"Hello, March!\")\n```\n"
-  match File.write(path, content) do
-    Ok(_)  -> IO.puts("created: " ++ path)
-    Err(e) -> IO.warn("could not create " ++ path ++ ": " ++ to_string(e))
+  match Host.write(path, content) do
+    Ok(_)  -> println("created: " ++ path)
+    Err(e) -> println("could not create " ++ path ++ ": " ++ to_string(e))
   end
+  ()
+end
+
+-- ── Request dispatch ──────────────────────────────────────────────────────────
+
+pfn route(conn, nb_path, march_bin, port, display_title, is_temp, assets_dir) do
+  let path = HttpServer.path(conn)
+  if path == "/" do
+    conn |> HttpServer.html(200, Page.ui_html(display_title, port, is_temp))
+  else if path == "/ws" do
+    ws_handler(nb_path, march_bin, port, conn)
+  else if String.starts_with(path, "/assets/") do
+    StaticAssets.serve(conn, assets_dir, String.slice_bytes(path, 8, String.byte_size(path) - 8))
+  else
+    conn |> HttpServer.text(404, "Not Found")
+  end end end
+end
+
+pfn dispatch(conn, nb_path, march_bin, port, display_title, is_temp, assets_dir) do
+  let path = HttpServer.path(conn)
+  let out = route(security_headers(conn), nb_path, march_bin, port, display_title, is_temp, assets_dir)
+  log_request(out, path)
+  out
 end
 
 -- ── Main entry point ──────────────────────────────────────────────────────────
 
-fn main(_cap_console : Cap(IO.Console), _cap_fileread : Cap(IO.FileRead), _cap_filewrite : Cap(IO.FileWrite), _cap_mut : Cap(IO.Mut), _cap_netlisten : Cap(IO.NetListen), _cap_process : Cap(IO.Process), _cap_websocket : Cap(IO.WebSocket)) do
-  let from_env = System.env("FORGE_NB_INPUT")
+fn main() do
+  let from_env = Host.env("FORGE_NB_INPUT")
 
   let (nb_path, port, march_bin, display_title, is_temp) = match from_env do
     Some(p) ->
-      let port = match System.env("FORGE_NB_PORT") do
+      let port = match Host.env("FORGE_NB_PORT") do
         Some(s) -> match String.to_int(s) do Ok(n) -> n | Err(_) -> 4040 end
         None    -> 4040
       end
-      let march_bin = match System.env("FORGE_NB_MARCH") do
+      let march_bin = match Host.env("FORGE_NB_MARCH") do
         Some(b) -> b | None -> "march"
       end
-      let title = match System.env("FORGE_NB_TITLE") do
+      let title = match Host.env("FORGE_NB_TITLE") do
         Some(t) -> t | None -> p
       end
       (p, port, march_bin, title, false)
@@ -225,20 +255,20 @@ fn main(_cap_console : Cap(IO.Console), _cap_fileread : Cap(IO.FileRead), _cap_f
     None ->
       let args = task_args()
       let port  = parse_port(args)
-      let march_bin = match System.env("FORGE_NB_MARCH") do
+      let march_bin = match Host.env("FORGE_NB_MARCH") do
         Some(b) -> b | None -> "march"
       end
       let (nb_path, is_temp) = match parse_file(args) do
         Some(f) ->
           let abs = if String.starts_with(f, "/") do f
-                    else System.cwd() ++ "/" ++ f
+                    else Host.cwd() ++ "/" ++ f
                     end
-          if not(File.exists(abs)) do create_notebook(abs) else () end
+          if not(Host.exists(abs)) do create_notebook(abs) else () end
           (abs, false)
         None ->
-          let tmp = "/tmp/scroll_" ++ String.from_int(System.pid()) ++ ".scrollmd"
+          let tmp = "/tmp/scroll_" ++ String.from_int(Host.pid()) ++ ".scrollmd"
           create_notebook(tmp)
-          IO.puts("tip: use Save As in the browser to persist your notebook")
+          println("tip: use Save As in the browser to persist your notebook")
           (tmp, true)
       end
       let title = Path.basename(nb_path)
@@ -246,40 +276,17 @@ fn main(_cap_console : Cap(IO.Console), _cap_fileread : Cap(IO.FileRead), _cap_f
   end
 
   let log_path = DebugLog.start_log(nb_path)
-  IO.puts("scroll: serving " ++ nb_path ++ " on http://localhost:" ++ String.from_int(port))
-  IO.puts("scroll: debug log: " ++ log_path)
-  IO.puts("scroll: press Ctrl-C to stop")
+  println("scroll: serving " ++ nb_path ++ " on http://localhost:" ++ String.from_int(port))
+  println("scroll: debug log: " ++ log_path)
+  println("scroll: press Ctrl-C to stop")
 
-  let static_plug = Static.serve_with_prefix(asset_root() ++ "/assets", "/assets")
+  let assets_dir = asset_root() ++ "/assets"
 
-  let router =
-    Router.new()
-    |> Router.fallback(fn conn -> fn _ ->
-      conn |> HttpServer.text(404, "Not Found")
-    )
-    |> Router.get("/", fn conn ->
-      conn |> HttpServer.html(200, Page.ui_html(display_title, port, is_temp))
-    )
-    |> Router.get("/ws", fn conn ->
-      ws_handler(nb_path, march_bin, port, conn)
-    )
+  let pipeline = fn conn -> dispatch(conn, nb_path, march_bin, port, display_title, is_temp, assets_dir)
 
-  let pipeline = fn conn ->
-    Middleware.pipeline([
-      Middleware.logger,
-      security_headers,
-      static_plug,
-      Router.to_plug(router)
-    ], conn)
-
-  -- We drive HttpServer directly rather than BastionServer.start_plug because
-  -- BastionServer.dispatch_hook references Session.commit_from_conn and
-  -- Depot.Middleware which do not exist in scroll's dep tree.  After-send
-  -- hooks are never registered here (no sessions, no DB pool), so nothing
-  -- is lost by bypassing BastionServer.
-  HttpServer.new(port)
+  Host.must_unit(HttpServer.new(port)
   |> HttpServer.plug(pipeline)
-  |> HttpServer.listen()
+  |> HttpServer.listen())
 end
 
 end

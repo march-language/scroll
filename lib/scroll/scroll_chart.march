@@ -1,0 +1,227 @@
+-- lib/scroll/scroll_chart.march — Charts for notebooks.
+--
+--   import ScrollChart
+--
+--   ScrollChart.new()
+--   |> ScrollChart.title("French electricity load forecast errors")
+--   |> ScrollChart.x_label("Delivery lead (hours)")
+--   |> ScrollChart.y_label("Mean absolute error (MW)")
+--   |> ScrollChart.line("Weekly naive", hours, naive_mae)
+--   |> ScrollChart.line("Chronos-2 Small", hours, chronos_mae)
+--   |> ScrollChart.band("Chronos P10–P90", hours, p10, p90)
+--   |> ScrollChart.show()
+--
+-- Every series gets a legend entry and a hover tooltip, and the chart fills
+-- the notebook's width. `show` prints one `__SCROLL_BLOB__` block of type
+-- `application/vnd.scroll.chart+json` holding a Vega-Lite spec, which the
+-- notebook renders interactively and HTML export embeds as a static SVG.
+-- `to_spec` returns the spec itself, for use outside a notebook.
+--
+-- The x values of one chart are all numbers (`line`, `points`, `band`), all
+-- ISO dates (`line_dates`, `points_dates`, `band_dates`) or all category
+-- labels (`bars`).
+
+mod ScrollChart do
+  needs IO.Console
+
+  -- The x values of one layer.
+  type XValues = Numbers(List(Float)) | Dates(List(String)) | Labels(List(String))
+
+  -- One layer: a mark, the series name shown in the legend, x values, and
+  -- one or two y value lists (a band has a low and a high).
+  type Layer = Layer(String, String, XValues, List(Float), List(Float))
+
+  -- title, x label, y label, height in pixels, y axis starts at zero, layers
+  -- (newest first).
+  type Chart = Chart(String, String, String, Int, Bool, List(Layer))
+
+  doc "The MIME type the notebook renders as a chart."
+  fn mime() : String do "application/vnd.scroll.chart+json" end
+
+  doc "An empty chart, 320 pixels high and as wide as the notebook."
+  fn new() : Chart do Chart("", "", "", 320, false, Nil) end
+
+  doc "Set the chart's title."
+  fn title(c : Chart, t : String) : Chart do
+    match c do Chart(_, xl, yl, h, z, ls) -> Chart(t, xl, yl, h, z, ls) end
+  end
+
+  doc "Set the x axis label."
+  fn x_label(c : Chart, l : String) : Chart do
+    match c do Chart(t, _, yl, h, z, ls) -> Chart(t, l, yl, h, z, ls) end
+  end
+
+  doc "Set the y axis label."
+  fn y_label(c : Chart, l : String) : Chart do
+    match c do Chart(t, xl, _, h, z, ls) -> Chart(t, xl, l, h, z, ls) end
+  end
+
+  doc "Set the chart's height in pixels (its width follows the notebook)."
+  fn height(c : Chart, h : Int) : Chart do
+    match c do Chart(t, xl, yl, _, z, ls) -> Chart(t, xl, yl, h, z, ls) end
+  end
+
+  doc "Start the y axis at zero instead of fitting it to the data."
+  fn y_from_zero(c : Chart) : Chart do
+    match c do Chart(t, xl, yl, h, _, ls) -> Chart(t, xl, yl, h, true, ls) end
+  end
+
+  pfn add(c : Chart, layer : Layer) : Chart do
+    match c do Chart(t, xl, yl, h, z, ls) -> Chart(t, xl, yl, h, z, Cons(layer, ls)) end
+  end
+
+  doc "Add a line through `(xs[i], ys[i])`."
+  fn line(c : Chart, name : String, xs : List(Float), ys : List(Float)) : Chart do
+    add(c, Layer("line", name, Numbers(xs), ys, Nil))
+  end
+
+  doc "Add unconnected points at `(xs[i], ys[i])`."
+  fn points(c : Chart, name : String, xs : List(Float), ys : List(Float)) : Chart do
+    add(c, Layer("point", name, Numbers(xs), ys, Nil))
+  end
+
+  doc "Add a shaded band between `lows[i]` and `highs[i]`, e.g. a prediction interval."
+  fn band(c : Chart, name : String, xs : List(Float), lows : List(Float), highs : List(Float)) : Chart do
+    add(c, Layer("area", name, Numbers(xs), lows, highs))
+  end
+
+  doc "Add a line over ISO dates (`YYYY-MM-DD`, optionally with a time)."
+  fn line_dates(c : Chart, name : String, dates : List(String), ys : List(Float)) : Chart do
+    add(c, Layer("line", name, Dates(dates), ys, Nil))
+  end
+
+  doc "Add points over ISO dates."
+  fn points_dates(c : Chart, name : String, dates : List(String), ys : List(Float)) : Chart do
+    add(c, Layer("point", name, Dates(dates), ys, Nil))
+  end
+
+  doc "Add a shaded band over ISO dates."
+  fn band_dates(c : Chart, name : String, dates : List(String), lows : List(Float), highs : List(Float)) : Chart do
+    add(c, Layer("area", name, Dates(dates), lows, highs))
+  end
+
+  doc "Add bars, one per category label; several `bars` layers sit side by side."
+  fn bars(c : Chart, name : String, labels : List(String), values : List(Float)) : Chart do
+    add(c, Layer("bar", name, Labels(labels), values, Nil))
+  end
+
+  -- ── Spec ───────────────────────────────────────────────────────────────────
+
+  pfn num(x : Float) : JsonValue do Json.Number(x) end
+
+  -- False for NaN (which is unequal to itself) and for ±infinity (x - x is NaN).
+  pfn finite(x : Float) : Bool do x == x && (x -. x) == 0.0 end
+
+  pfn x_json(xv : XValues) : List(JsonValue) do
+    match xv do
+      Numbers(xs) -> List.map(xs, num)
+      Dates(ds) -> List.map(ds, fn d -> Json.Str(d))
+      Labels(ls) -> List.map(ls, fn l -> Json.Str(l))
+    end
+  end
+
+  pfn x_type(xv : XValues) : String do
+    match xv do
+      Numbers(_) -> "quantitative"
+      Dates(_) -> "temporal"
+      Labels(_) -> "nominal"
+    end
+  end
+
+  -- Rows for one layer; a non-finite y (NaN, a missing value) is left out.
+  pfn layer_rows(layer : Layer) : List(JsonValue) do
+    match layer do
+      Layer(_, name, xv, ys, y2s) ->
+        let xs = x_json(xv)
+        let base = List.zip_with(xs, ys, fn (x, y) -> (x, y))
+        let rows = if List.is_empty(y2s) do
+          List.filter_map(base, fn p ->
+            match p do
+              (x, y) -> if finite(y) do
+                  Some(Json.Object([("x", x), ("y", num(y)), ("series", Json.Str(name))]))
+                else None end
+            end)
+        else
+          List.filter_map(List.zip_with(base, y2s, fn (p, y2) -> (p, y2)), fn q ->
+            match q do
+              ((x, y), y2) -> if finite(y) && finite(y2) do
+                  Some(Json.Object([("x", x), ("y", num(y)), ("y2", num(y2)), ("series", Json.Str(name))]))
+                else None end
+            end)
+        end
+        rows
+    end
+  end
+
+  pfn axis_title(label : String) : JsonValue do
+    if String.is_empty(label) do Json.Null else Json.Str(label) end
+  end
+
+  pfn layer_spec(layer : Layer, xl : String, yl : String, zero : Bool) : JsonValue do
+    match layer do
+      Layer(mark, _, xv, _, y2s) ->
+        let x_enc = Json.Object([("field", Json.Str("x")), ("type", Json.Str(x_type(xv))), ("title", axis_title(xl))])
+        let y_enc = Json.Object([("field", Json.Str("y")), ("type", Json.Str("quantitative")),
+                                 ("title", axis_title(yl)), ("scale", Json.Object([("zero", Json.Bool(zero))]))])
+        let color = Json.Object([("field", Json.Str("series")), ("type", Json.Str("nominal")),
+                                 ("title", Json.Null)])
+        let tooltip = if List.is_empty(y2s) do
+          Json.Array([Json.Object([("field", Json.Str("series")), ("type", Json.Str("nominal"))]),
+                      Json.Object([("field", Json.Str("x")), ("type", Json.Str(x_type(xv))), ("title", axis_title(xl))]),
+                      Json.Object([("field", Json.Str("y")), ("type", Json.Str("quantitative")), ("title", axis_title(yl))])])
+        else
+          Json.Array([Json.Object([("field", Json.Str("series")), ("type", Json.Str("nominal"))]),
+                      Json.Object([("field", Json.Str("x")), ("type", Json.Str(x_type(xv))), ("title", axis_title(xl))]),
+                      Json.Object([("field", Json.Str("y")), ("type", Json.Str("quantitative")), ("title", Json.Str("low"))]),
+                      Json.Object([("field", Json.Str("y2")), ("type", Json.Str("quantitative")), ("title", Json.Str("high"))])])
+        end
+        let base_enc = [("x", x_enc), ("y", y_enc), ("color", color), ("tooltip", tooltip)]
+        let enc = if List.is_empty(y2s) do base_enc
+          else List.append(base_enc, [("y2", Json.Object([("field", Json.Str("y2"))]))])
+          end
+        let enc = if mark == "bar" do List.append(enc, [("xOffset", Json.Object([("field", Json.Str("series"))]))]) else enc end
+        let mark_json = if mark == "area" do
+          Json.Object([("type", Json.Str("area")), ("opacity", Json.Number(0.22)), ("tooltip", Json.Bool(true))])
+        else if mark == "line" do
+          Json.Object([("type", Json.Str("line")), ("strokeWidth", Json.Number(2.0)),
+                       ("point", Json.Object([("filled", Json.Bool(true)), ("size", Json.Number(16.0)), ("opacity", Json.Number(0.0))])),
+                       ("tooltip", Json.Bool(true))])
+        else
+          Json.Object([("type", Json.Str(mark)), ("tooltip", Json.Bool(true))])
+        end end
+        Json.Object([
+          ("data", Json.Object([("values", Json.Array(layer_rows(layer)))])),
+          ("mark", mark_json),
+          ("encoding", Json.Object(enc))
+        ])
+    end
+  end
+
+  doc "The chart as a Vega-Lite v5 spec (one line of JSON)."
+  fn to_spec(c : Chart) : String do
+    match c do
+      Chart(t, xl, yl, h, zero, layers_rev) ->
+        let layers = List.reverse(layers_rev)
+        let base = [
+          ("$schema", Json.Str("https://vega.github.io/schema/vega-lite/v5.json")),
+          ("width", Json.Str("container")),
+          ("height", Json.Number(int_to_float(h))),
+          ("layer", Json.Array(List.map(layers, fn l -> layer_spec(l, xl, yl, zero)))),
+          ("config", Json.Object([("legend", Json.Object([("orient", Json.Str("bottom"))]))]))
+        ]
+        let fields = if String.is_empty(t) do base else Cons(("title", Json.Str(t)), base) end
+        Json.to_string(Json.Object(fields))
+    end
+  end
+
+  doc "The sentinel block that displays `spec` (for tests and composition)."
+  fn make_sentinel(spec : String) : String do
+    "__SCROLL_BLOB__:" ++ mime() ++ ":" ++ spec ++ "\n__SCROLL_BLOB_END__\n"
+  end
+
+  doc "Display the chart in the notebook."
+  fn show(c : Chart) : Unit do
+    let _ = IO.write(make_sentinel(to_spec(c)))
+    ()
+  end
+end

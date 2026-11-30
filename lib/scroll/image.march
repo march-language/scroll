@@ -41,7 +41,7 @@ The browser renders the result as `<img src="data:<mime>;base64,<b64>">`.
     ()
 """
 fn show(mime : String, b64 : String) : () do
-  print(make_sentinel(mime, b64))
+  Authority.must(IO.write(make_sentinel(mime, b64)))
 end
 
 doc "Display a PNG image. `b64` is the base64-encoded PNG bytes."

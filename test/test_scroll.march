@@ -12,6 +12,7 @@
 --     march test test/test_scroll.march
 
 mod TestScroll do
+  needs IO.Clock
   needs IO.FileWrite
   needs IO.Process
 
@@ -19,8 +20,8 @@ mod TestScroll do
 
 -- Write string to a temp file, return path.
 fn write_tmp(content, suffix) do
-  let path = "/tmp/test_scroll_" ++ String.from_int(System.pid()) ++ suffix
-  match File.write(path, content) do
+  let path = "/tmp/test_scroll_" ++ String.from_int(Host.pid()) ++ suffix
+  match Host.write(path, content) do
     Ok(_) -> Ok(path)
     Err(e) -> Err(e)
   end
@@ -31,8 +32,8 @@ fn run_march(march_src) do
   match write_tmp(march_src, ".march") do
     Err(e) -> (-1, "", "write_tmp failed: " ++ to_string(e))
     Ok(tmp) ->
-      match System.cmd("march", [tmp]) do
-        Ok(r) -> (System.exit_code(r), System.stdout(r), System.stderr(r))
+      match Host.run("march", [tmp]) do
+        Ok(r) -> (Process.exit_code(r), Process.stdout(r), Process.stderr(r))
         Err(e) -> (-1, "", e)
       end
   end

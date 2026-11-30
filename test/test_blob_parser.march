@@ -74,6 +74,14 @@ describe "BlobParser.parse" do
     end
   end
 
+  test "a last blob whose end marker lost its newline (trimmed output) is extracted" do
+    let raw = "first\n" ++ make_blob_sentinel("image/png", "aGVsbG8=") ++
+              "__SCROLL_BLOB__:application/vnd.scroll.chart+json:{\"a\":1}\n__SCROLL_BLOB_END__"
+    let (text, blobs) = BlobParser.parse(raw)
+    assert (String.trim(text) == "first")
+    assert (List.length(blobs) == 2)
+  end
+
   test "text before blob is preserved" do
     let raw = "some output\n" ++ make_blob_sentinel("image/png", "aGVsbG8=")
     let (text, blobs) = BlobParser.parse(raw)

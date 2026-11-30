@@ -1,0 +1,54 @@
+-- static_assets.march — Serve Scroll's bundled browser assets.
+--
+-- Scroll ships its editor, chart renderer, styles and fonts under
+-- <archive_root>/assets so a notebook opens with no network access. This
+-- module maps a request path under /assets/ to a file there, refusing any
+-- path that could leave the directory.
+
+mod StaticAssets do
+  needs IO.FileRead
+
+  doc "The Content-Type for a file name, by extension."
+  fn content_type(name : String) : String do
+    let lower = String.to_lowercase(name)
+    if String.ends_with(lower, ".js") || String.ends_with(lower, ".mjs") do "text/javascript; charset=utf-8"
+    else if String.ends_with(lower, ".css") do "text/css; charset=utf-8"
+    else if String.ends_with(lower, ".json") || String.ends_with(lower, ".map") do "application/json"
+    else if String.ends_with(lower, ".svg") do "image/svg+xml"
+    else if String.ends_with(lower, ".png") do "image/png"
+    else if String.ends_with(lower, ".woff2") do "font/woff2"
+    else if String.ends_with(lower, ".woff") do "font/woff"
+    else if String.ends_with(lower, ".ttf") do "font/ttf"
+    else if String.ends_with(lower, ".html") do "text/html; charset=utf-8"
+    else "application/octet-stream"
+    end end end end end end end end end
+  end
+
+  doc """
+  True when `rel` names a file beneath the assets directory: non-empty,
+  relative, and with no empty, `.` or `..` segment or backslash.
+  """
+  fn safe_relative(rel : String) : Bool do
+    if String.is_empty(rel) || String.starts_with(rel, "/") || String.contains(rel, "\\") do false
+    else
+      List.all(String.split(rel, "/"), fn seg ->
+        not(String.is_empty(seg)) && seg != "." && seg != "..")
+    end
+  end
+
+  doc "Respond with the asset at `rel` under `dir`, or 404."
+  fn serve(conn, dir : String, rel : String) do
+    if not(safe_relative(rel)) do
+      HttpServer.text(conn, 404, "Not Found")
+    else
+      match Host.read(dir ++ "/" ++ rel) do
+        Ok(body) ->
+          conn
+          |> HttpServer.put_resp_header("content-type", content_type(rel))
+          |> HttpServer.put_resp_header("cache-control", "no-cache")
+          |> HttpServer.send_resp(200, body)
+        _ -> HttpServer.text(conn, 404, "Not Found")
+      end
+    end
+  end
+end

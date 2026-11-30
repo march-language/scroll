@@ -1,0 +1,288 @@
+-- lib/scroll/scroll_table.march — Show tabular data as an interactive table.
+--
+--   ScrollTable.csv("data/orders.csv")          -- a CSV file (first row = header)
+--   ScrollTable.json("report.json")             -- a JSON array of objects
+--   ScrollTable.json_at("report.json", ["models"])  -- an array inside an object
+--   ScrollTable.rows(["day", "orders"], [["1", "96"], ["2", "102"]])
+--   ScrollTable.data_frame(df)                   -- a stdlib DataFrame
+--
+-- Each prints one `__SCROLL_BLOB__` block of type
+-- `application/vnd.scroll.table+json`, which the notebook renders as a
+-- sortable, filterable table with each column's inferred type and its number
+-- of missing values. The summary covers every row; at most `max_rows()` rows
+-- are sent to the browser, and the table says how many it is showing.
+--
+-- Payload (one line of JSON):
+--   {"columns":[{"name":"orders","type":"int","missing":0}, ...],
+--    "rows":[["96", ...], ...], "total": 21, "source": "data/orders.csv"}
+-- A missing cell is `null`; every other cell is its text.
+
+mod ScrollTable do
+  needs IO.Console
+  needs IO.FileRead
+
+  doc "The most rows sent to the browser for one table."
+  fn max_rows() : Int do 5000 end
+
+  doc "The MIME type the notebook renders as a table."
+  fn mime() : String do "application/vnd.scroll.table+json" end
+
+  -- ── Cells ──────────────────────────────────────────────────────────────────
+
+  doc """
+  True for a cell that holds no value: empty (after trimming) or one of the
+  usual placeholders `NA`, `N/A`, `NaN`, `nan`, `null`, `NULL`, `None`.
+  """
+  fn is_missing(cell : String) : Bool do
+    let t = String.trim(cell)
+    String.is_empty(t) || t == "NA" || t == "N/A" || t == "NaN" || t == "nan" ||
+      t == "null" || t == "NULL" || t == "None"
+  end
+
+  pfn is_digit_byte(b : Int) : Bool do b >= 48 && b <= 57 end
+
+  pfn all_digits(s : String) : Bool do
+    not(String.is_empty(s)) &&
+      List.all(String.to_codepoints(s), is_digit_byte)
+  end
+
+  doc "True for an optionally signed run of decimal digits."
+  fn looks_int(s : String) : Bool do
+    let t = String.trim(s)
+    if String.starts_with(t, "-") || String.starts_with(t, "+") do
+      all_digits(String.slice_bytes(t, 1, String.byte_size(t) - 1))
+    else all_digits(t)
+    end
+  end
+
+  doc "True for a decimal number: an integer, a decimal point, an exponent."
+  fn looks_float(s : String) : Bool do
+    let t = String.trim(s)
+    match String.to_float(t) do
+      Ok(_) -> true
+      Err(_) -> false
+    end
+  end
+
+  doc "True for `true`/`false` in any case."
+  fn looks_bool(s : String) : Bool do
+    let t = String.to_lowercase(String.trim(s))
+    t == "true" || t == "false"
+  end
+
+  doc "True for a value starting with an ISO date, `YYYY-MM-DD`."
+  fn looks_date(s : String) : Bool do
+    let t = String.trim(s)
+    String.byte_size(t) >= 10 &&
+      all_digits(String.slice_bytes(t, 0, 4)) && String.slice_bytes(t, 4, 1) == "-" &&
+      all_digits(String.slice_bytes(t, 5, 2)) && String.slice_bytes(t, 7, 1) == "-" &&
+      all_digits(String.slice_bytes(t, 8, 2))
+  end
+
+  doc """
+  The type of a column from its non-missing cells: `int`, `float`, `bool`,
+  `date` or `text` (an all-missing column is `text`).
+  """
+  fn infer_type(cells : List(String)) : String do
+    let present = List.filter(cells, fn c -> not(is_missing(c)))
+    if List.is_empty(present) do "text"
+    else if List.all(present, looks_int) do "int"
+    else if List.all(present, looks_float) do "float"
+    else if List.all(present, looks_bool) do "bool"
+    else if List.all(present, looks_date) do "date"
+    else "text"
+    end end end end end
+  end
+
+  -- ── Building the payload ───────────────────────────────────────────────────
+
+  pfn nth_or_empty(row : List(String), i : Int) : String do
+    match List.nth_opt(row, i) do
+      Some(v) -> v
+      None -> ""
+    end
+  end
+
+  pfn column_cells(rows : List(List(String)), i : Int) : List(String) do
+    List.map(rows, fn row -> nth_or_empty(row, i))
+  end
+
+  pfn cell_json(cell : String) : JsonValue do
+    if is_missing(cell) do Json.Null else Json.Str(cell) end
+  end
+
+  doc """
+  The table payload for `header` and `rows`, as one line of JSON. A row
+  shorter than the header is padded with missing cells; extra cells are
+  dropped. `source` names where the data came from ("" for none).
+  """
+  fn payload(header : List(String), rows : List(List(String)), source : String) : String do
+    let width = List.length(header)
+    let indices = List.range(0, width)
+    let columns = List.map(indices, fn i ->
+      let cells = column_cells(rows, i)
+      let missing = List.length(List.filter(cells, is_missing))
+      Json.Object([
+        ("name", Json.Str(nth_or_empty(header, i))),
+        ("type", Json.Str(infer_type(cells))),
+        ("missing", Json.Number(int_to_float(missing)))
+      ]))
+    let shown = List.take(rows, max_rows())
+    let row_values = List.map(shown, fn row ->
+      Json.Array(List.map(indices, fn i -> cell_json(nth_or_empty(row, i)))))
+    Json.to_string(Json.Object([
+      ("columns", Json.Array(columns)),
+      ("rows", Json.Array(row_values)),
+      ("total", Json.Number(int_to_float(List.length(rows)))),
+      ("source", Json.Str(source))
+    ]))
+  end
+
+  doc "The sentinel block that displays `payload` (for tests and composition)."
+  fn make_sentinel(payload_json : String) : String do
+    "__SCROLL_BLOB__:" ++ mime() ++ ":" ++ payload_json ++ "\n__SCROLL_BLOB_END__\n"
+  end
+
+  pfn say(msg : String) : Unit do
+    let _ = println(msg)
+    ()
+  end
+
+  pfn emit(payload_json : String) : Unit do
+    let _ = IO.write(make_sentinel(payload_json))
+    ()
+  end
+
+  -- ── Entry points ───────────────────────────────────────────────────────────
+
+  doc "Show rows of text cells under `header`."
+  fn rows(header : List(String), data : List(List(String))) : Unit do
+    emit(payload(header, data, ""))
+  end
+
+  doc """
+  Show a CSV file. The first row is the header. A file that cannot be read
+  or parsed prints why instead.
+  """
+  fn csv(path : String) : Unit do
+    match Csv.read_csv(path) do
+      Ok(Ok(Cons(header, data))) -> emit(payload(header, data, path))
+      Ok(Ok(Nil)) -> say(path ++ " is empty")
+      Ok(Err(e)) -> say("Could not read " ++ path ++ ": " ++ to_string(e))
+      Err(e) -> say("Not permitted to read " ++ path ++ ": " ++ Authority.describe(e))
+    end
+  end
+
+  doc "A JSON number as table text: integral values without a decimal point."
+  fn number_text(x : Float) : String do
+    let r = float_to_int(x)
+    if int_to_float(r) == x && x < 1000000000000000.0 && x > 0.0 -. 1000000000000000.0 do String.from_int(r)
+    else to_string(x)
+    end
+  end
+
+  doc "A JSON value as one table cell; arrays and objects are summarized."
+  fn json_cell(v : JsonValue) : String do
+    match v do
+      Json.Null -> ""
+      Json.Bool(b) -> if b do "true" else "false" end
+      Json.Number(x) -> number_text(x)
+      Json.Str(s) -> s
+      Json.Array(items) -> "[" ++ String.from_int(List.length(items)) ++ " items]"
+      Json.Object(fields) -> "{" ++ String.from_int(List.length(fields)) ++ " fields}"
+    end
+  end
+
+  pfn add_keys(seen : List(String), fields : List((String, JsonValue))) : List(String) do
+    List.fold_left(fields, seen, fn (acc, field) ->
+      match field do
+        (k, _) -> if List.member(acc, k) do acc else List.append(acc, [k]) end
+      end)
+  end
+
+  doc """
+  Show a JSON array: an array of objects becomes one row per object (columns
+  are every key, in first-seen order); any other array is one `value` column.
+  """
+  fn json_value(v : JsonValue, source : String) : Unit do
+    match v do
+      Json.Array(items) ->
+        let objects = List.filter_map(items, fn item ->
+          match item do
+            Json.Object(fields) -> Some(fields)
+            _ -> None
+          end)
+        if List.length(objects) == List.length(items) && not(List.is_empty(items)) do
+          let header = List.fold_left(objects, Nil, add_keys)
+          let data = List.map(objects, fn fields ->
+            List.map(header, fn k ->
+              match List.find(fields, fn f -> match f do (name, _) -> name == k end) do
+                Some((_, value)) -> json_cell(value)
+                None -> ""
+              end))
+          emit(payload(header, data, source))
+        else
+          emit(payload(["value"], List.map(items, fn item -> [json_cell(item)]), source))
+        end
+      Json.Object(fields) ->
+        emit(payload(["key", "value"],
+          List.map(fields, fn f -> match f do (k, value) -> [k, json_cell(value)] end), source))
+      other -> emit(payload(["value"], [[json_cell(other)]], source))
+    end
+  end
+
+  pfn descend(v : JsonValue, keys : List(String)) : Result(JsonValue, String) do
+    match keys do
+      Nil -> Ok(v)
+      Cons(k, rest) ->
+        match Json.get(v, k) do
+          Some(child) -> descend(child, rest)
+          None -> Err("no field '" ++ k ++ "'")
+        end
+    end
+  end
+
+  doc """
+  Show the array found by following `keys` from the top of a JSON file,
+  e.g. `json_at("report.json", ["models"])`.
+  """
+  fn json_at(path : String, keys : List(String)) : Unit do
+    match File.read(path) do
+      Ok(Ok(text)) ->
+        match Json.parse(text) do
+          Ok(v) ->
+            match descend(v, keys) do
+              Ok(found) ->
+                let label = if List.is_empty(keys) do path else path ++ " → " ++ String.join(keys, ".") end
+                json_value(found, label)
+              Err(msg) -> say(path ++ ": " ++ msg)
+            end
+          Err(msg) -> say("Could not parse " ++ path ++ ": " ++ msg)
+        end
+      Ok(Err(e)) -> say("Could not read " ++ path ++ ": " ++ to_string(e))
+      Err(e) -> say("Not permitted to read " ++ path ++ ": " ++ Authority.describe(e))
+    end
+  end
+
+  doc "Show a JSON file holding an array (see `json_value`)."
+  fn json(path : String) : Unit do json_at(path, []) end
+
+  doc "Show a stdlib DataFrame."
+  fn data_frame(df : DataFrame.DataFrame) : Unit do
+    match df do
+      DataFrame.DataFrame(cols) ->
+        let header = List.map(cols, DataFrame.col_name)
+        let n = match cols do
+          Cons(c, _) -> DataFrame.col_len(c)
+          Nil -> 0
+        end
+        let data = List.map(List.range(0, n), fn i ->
+          List.map(cols, fn c ->
+            match DataFrame.col_value_at(c, i) do
+              DataFrame.NullVal -> ""
+              value -> DataFrame.value_to_string(value)
+            end))
+        emit(payload(header, data, ""))
+    end
+  end
+end

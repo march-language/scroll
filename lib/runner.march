@@ -208,7 +208,7 @@ fn generate_runner(cells, run_through_idx) do
   -- Derived from PID + run_through_idx so it changes each time the server
   -- restarts and for each cell index — making accidental sentinel collision
   -- essentially impossible without knowing the PID in advance.
-  let tok = String.from_int(System.pid()) ++ "_" ++ String.from_int(run_through_idx)
+  let tok = String.from_int(Host.pid()) ++ "_" ++ String.from_int(run_through_idx)
 
   -- Emit one cell inline into main() so bindings accumulate across cells.
   --
@@ -528,7 +528,7 @@ fn run_forge_add(spec, nb_path) do
     else "."
     end
     let cmd = "cd " ++ sh_quote(nb_dir) ++ " && forge add " ++ spec ++ " 2>&1"
-    match Process.run("sh", ["-c", cmd]) do
+    match Host.run("sh", ["-c", cmd]) do
       Ok(result) ->
         let name = match String.split_first(spec, " ") do
           Some((n, _)) -> n

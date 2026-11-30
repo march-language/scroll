@@ -9,6 +9,8 @@
 --            forge test --filter 'ScrollCode.fenced'
 
 mod TestCode do
+  needs IO.Clock
+  needs IO.Process
 
 -- ── Property-test helpers ────────────────────────────────────────────────────
 -- Defined up-front so the type inferencer can resolve them before use.

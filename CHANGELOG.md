@@ -7,6 +7,38 @@ and Scroll adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ## [Unreleased]
 
+### Added
+- **Data tables.** `ScrollTable.csv`, `json`, `json_at`, `json_value`, `rows` and
+  `data_frame` show data as a sortable, filterable, paged table with each column's
+  inferred type and missing-value count. **Open Data…** adds a table cell for a file.
+- **Charts.** `ScrollChart` builds line, point, band and bar charts with legends,
+  tooltips and notebook-width sizing, rendered with Vega-Lite.
+- **Controls.** `ScrollInput.select`, `slider`, `number`, `text` and `checkbox`
+  return their current value; changing one re-runs only the cells that depend on it.
+- **Run Stale.** Editing a cell marks it and the cells that use what it defines as
+  stale; Run Stale re-runs just those in the live REPL.
+- **Restart & Run All** runs every cell in a fresh March runtime.
+
+### Changed
+- Requires March 0.8.0. Scroll no longer depends on bastion (or depot): it serves
+  notebooks with the standard library's `HttpServer`.
+- Cells run in the March interpreter by default; set `MARCH_REPL_INTERP=0` in Env
+  for the REPL JIT.
+- Cells see the notebook project's `lib/`, dependencies and native code (its
+  `[[ffi]]` C sources and libraries) when the server is started with
+  `forge notebook serve`.
+- Changing a control re-runs only the cells that use that control's value, not
+  every cell that uses another control declared in the same cell.
+- A pipeline whose continuation lines start with `|>` now runs as one statement.
+- HTML export includes rich output: charts as static SVG, tables, controls.
+
+### Fixed
+- A blob printed last in a cell (an image, table or chart) was shown as raw
+  text instead of being rendered.
+- Run All could start a cell before the one above it had finished (a duplicate
+  poll answer advanced it twice), after which every output appeared one cell late.
+- Exported HTML squeezed every cell into one screen's height.
+
 ## [0.1.4] - 2026-07-31
 
 ### Changed
