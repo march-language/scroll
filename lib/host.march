@@ -65,6 +65,16 @@ mod Host do
   pfn procs_ns() do "__scroll_procs__" end
 
   fn proc_get(key : String) : Option(Process) do must(Vault.ns_get(procs_ns(), key)) end
-  fn proc_set(key : String, p : Process) : Unit do must(Vault.ns_set(procs_ns(), key, p)) end
+  pfn proc_set(key : String, p : Process) : Unit do must(Vault.ns_set(procs_ns(), key, p)) end
+
+  doc "Start `cmd` and keep its process under `key`, for `proc_get` to find later."
+  fn spawn_keep(key : String, cmd : String, args : List(String)) : Result(Process, String) do
+    match spawn_async(cmd, args) do
+      Err(msg) -> Err(msg)
+      Ok(p) ->
+        let _ = proc_set(key, p)
+        Ok(p)
+    end
+  end
   fn proc_drop(key : String) : Unit do must(Vault.ns_drop(procs_ns(), key)) end
 end
