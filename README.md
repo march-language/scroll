@@ -6,7 +6,7 @@ Notebooks are plain Markdown files (`.scrollmd`) with fenced March code blocks. 
 
 ## Requirements
 
-March 0.8.0 or newer. Scroll has no package dependencies: it serves the
+March 0.9.0 or newer. Scroll has no package dependencies: it serves the
 notebook with the standard library's `HttpServer` and `WebSocket`.
 
 ## Installation

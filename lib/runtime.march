@@ -226,10 +226,9 @@ fn start_runtime(session_id, march_bin, env_str) do
               "eval \"set -- $FORGE_NB_REPL_ARGS\"; exec " ++
               sh_quote(march_bin) ++ " repl \"$@\" >" ++ outp ++ " 2>" ++ errp
 
-  match Host.spawn_async("sh", ["-c", shell]) do
+  match Host.spawn_keep(rt_proc_key(session_id), "sh", ["-c", shell]) do
     Err(msg) -> Err("failed to start runtime: " ++ msg)
     Ok(proc) ->
-      let _ = Host.proc_set(rt_proc_key(session_id), proc)
       let _ = Host.ns_set(rt_ns(), rt_env_key(session_id), ep)
       Ok(proc)
   end

@@ -7,6 +7,20 @@ and Scroll adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-06
+
+### Changed
+- Requires March 0.9.0; the repo pins it in `.march-version`.
+
+### Fixed
+- The runner that `generate_runner` emits compiles on March 0.9.0: its `main`
+  asks for the console with `needs IO.Console` (the `Cap(IO.Console)` parameter
+  form is an error in 0.9.0), and a cell whose last expression is a checked
+  unit operation such as `println(...)` is not auto-printed as `Ok(())`.
+- `Host.spawn_keep` starts a REPL process and registers it in one call, replacing
+  the public `Host.proc_set`, which kept a `Process` handle it was only lent
+  (`capture_borrow_escape`).
+
 ## [0.2.0] - 2026-11-30
 
 ### Added

@@ -46,6 +46,8 @@ pfn vars_end_t(tok)             do "__MNB_VARS_END_" ++ tok ++ "__" end
 --
 -- Auto-print rule: if the cell's last expression evaluates to a non-unit value
 -- (i.e. to_string result != "()"), it is printed automatically — just like a REPL.
+-- A checked operation that returns unit (`println`, `File.write`'s outer result)
+-- gives `Ok(())` since March 0.8.0, which is not printed either.
 --
 -- Cells are inlined sequentially into main() so that `let` bindings defined
 -- in earlier cells are visible in later ones — exactly like a REPL session.
@@ -262,13 +264,13 @@ fn generate_runner(cells, run_through_idx) do
                 end
             end
           end
-        "  println(\"" ++ cell_start_marker_t(n, tok) ++ "\")\n" ++
+        "  let _ = println(\"" ++ cell_start_marker_t(n, tok) ++ "\")\n" ++
         pre_str ++
         binding_str ++
         "  let " ++ rvar ++ " = " ++ result_expr ++ "\n" ++
         "  let " ++ svar ++ " = to_string(" ++ rvar ++ ")\n" ++
-        "  if " ++ svar ++ " != \"()\" do println(" ++ svar ++ ") else () end\n" ++
-        "  println(\"" ++ cell_end_marker_t(n, tok) ++ "\")\n"
+        "  let _ = if " ++ svar ++ " != \"()\" && " ++ svar ++ " != \"Ok(())\" do println(" ++ svar ++ ") else Ok(()) end\n" ++
+        "  let _ = println(\"" ++ cell_end_marker_t(n, tok) ++ "\")\n"
     end
   end
 
@@ -298,10 +300,10 @@ fn generate_runner(cells, run_through_idx) do
     let svar = "__s" ++ ns ++ "__"
     let mod_code  = String.join(cell_lines(src), "\n") ++ "\n\n"
     let main_code =
-      "  println(\"" ++ cell_start_marker_t(n, tok) ++ "\")\n" ++
+      "  let _ = println(\"" ++ cell_start_marker_t(n, tok) ++ "\")\n" ++
       "  let " ++ rvar ++ " = ()\n" ++
       "  let " ++ svar ++ " = to_string(" ++ rvar ++ ")\n" ++
-      "  println(\"" ++ cell_end_marker_t(n, tok) ++ "\")\n"
+      "  let _ = println(\"" ++ cell_end_marker_t(n, tok) ++ "\")\n"
     let pair = (mod_code, main_code)
     pair
   end
@@ -374,11 +376,11 @@ fn generate_runner(cells, run_through_idx) do
     if List.is_empty(safe_names) do ""
     else
       let lines = List.map(safe_names, fn name ->
-        "  println(\"" ++ name ++ "=\" ++ to_string(" ++ name ++ "))\n"
+        "  let _ = println(\"" ++ name ++ "=\" ++ to_string(" ++ name ++ "))\n"
       )
-      "  println(\"" ++ vars_start_t(tok) ++ "\")\n" ++
+      "  let _ = println(\"" ++ vars_start_t(tok) ++ "\")\n" ++
       String.join(lines, "") ++
-      "  println(\"" ++ vars_end_t(tok) ++ "\")\n"
+      "  let _ = println(\"" ++ vars_end_t(tok) ++ "\")\n"
     end
   end
 
@@ -395,9 +397,9 @@ fn generate_runner(cells, run_through_idx) do
   -- can discover it and use the collision-resistant token-based markers.
   "mod NotebookRunner do\n\n" ++
   "  needs IO.Console\n\n" ++ mod_str ++
-  "fn main(_cap_console : Cap(IO.Console)) do\n" ++
-  "  println(\"" ++ session_tok_line(tok) ++ "\")\n" ++
-  body ++ "end\n\nend\n"
+  "fn main() needs IO.Console do\n" ++
+  "  let _ = println(\"" ++ session_tok_line(tok) ++ "\")\n" ++
+  body ++ "  ()\nend\n\nend\n"
 end
 
 -- ── Output extraction ─────────────────────────────────────────────────────────
