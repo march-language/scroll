@@ -17,6 +17,9 @@ mod TestBlobParser do
   needs IO.Console
   needs IO.FileRead
   needs IO.FileWrite
+  -- March 0.9.0 charges the test entry module for what lib/ uses (cap_ceiling);
+  -- fixed on March main, so this line can go once that ships.
+  needs IO.NetListen
   needs IO.Process
   needs IO.WebSocket
 

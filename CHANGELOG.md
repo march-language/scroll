@@ -7,6 +7,14 @@ and Scroll adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ## [Unreleased]
 
+### Changed
+- Requires March 0.9.0. A notebook's generated program now asks for the console
+  with `fn main() needs IO.Console`, the form 0.9.0 requires.
+
+### Fixed
+- On March 0.9.0 every cell failed to run (`main_signature`, `type_mismatch`). A
+  cell that ends in `println` shows its output only, not the `Ok(())` it returns.
+
 ## [0.2.0] - 2026-11-30
 
 ### Added

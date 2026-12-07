@@ -267,7 +267,13 @@ fn generate_runner(cells, run_through_idx) do
         binding_str ++
         "  let " ++ rvar ++ " = " ++ result_expr ++ "\n" ++
         "  let " ++ svar ++ " = to_string(" ++ rvar ++ ")\n" ++
-        "  if " ++ svar ++ " != \"()\" do println(" ++ svar ++ ") else () end\n" ++
+        -- March 0.9: println returns Result((), CapError), so a cell that ends
+        -- in console output shows as "Ok(())"; that is hidden like "()".  The
+        -- print is bound to `_` so both branches of the `if` are Unit.
+        "  if " ++ svar ++ " != \"()\" && " ++ svar ++ " != \"Ok(())\" do\n" ++
+        "    let _ = println(" ++ svar ++ ")\n" ++
+        "    ()\n" ++
+        "  else () end\n" ++
         "  println(\"" ++ cell_end_marker_t(n, tok) ++ "\")\n"
     end
   end
@@ -395,7 +401,7 @@ fn generate_runner(cells, run_through_idx) do
   -- can discover it and use the collision-resistant token-based markers.
   "mod NotebookRunner do\n\n" ++
   "  needs IO.Console\n\n" ++ mod_str ++
-  "fn main(_cap_console : Cap(IO.Console)) do\n" ++
+  "fn main() needs IO.Console do\n" ++
   "  println(\"" ++ session_tok_line(tok) ++ "\")\n" ++
   body ++ "end\n\nend\n"
 end
